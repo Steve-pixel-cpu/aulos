@@ -112,3 +112,34 @@ test("无变化重建: 用户行未变时预览卡不被吞、刻度 DOM 不重�
   assert.equal(mm.children[0].__probe, true, "刻度 DOM 未被重建");
   assert.equal(mm.children[0]._row, tick._row, "_row 身份保持");
 });
+
+test("超长对话滑动视窗: 60 条消息仍保持 >=10px 固定刻度间距且随滚动平滑移窗", () => {
+  const w = setup();
+  const col = w.colOf("s-mm-long");
+  for (let i = 0; i < 60; i++) {
+    const b = w.addUserBubble("消息 " + i, null, col, new Date().toISOString());
+    const row = b.closest(".msg.user");
+    Object.defineProperty(row, "offsetTop", { configurable: true, value: i * 120 });
+  }
+  col.classList.add("on");
+  const el = w.document.getElementById("messages");
+  fakeScrollable(w, 8000, 800);
+  el.scrollTop = 0;
+
+  w.mmRebuild();
+  const mm = w.document.getElementById("msg-minimap");
+  assert.equal(mm.children.length, 60);
+  assert.equal(mm.classList.contains("windowed"), true, "超出视窗容量应开启 windowed 滑动模式");
+
+  const gap01 = parseFloat(mm.children[1].style.top) - parseFloat(mm.children[0].style.top);
+  assert.ok(gap01 >= 10, `相邻刻度间距应 >=10px, 实得 ${gap01}`);
+  const topAtStart = parseFloat(mm.children[59].style.top);
+  assert.equal(mm.children[59].classList.contains("mm-culled"), true, "远离当前阅读位置的尾部刻度被视窗裁剪隐藏");
+
+  // 滚动到对话末尾: 视窗跟随平滑上移, 末尾刻度进入可视区
+  el.scrollTop = 6800;
+  w.mmUpdateActive();
+  const topAtEnd = parseFloat(mm.children[59].style.top);
+  assert.ok(topAtEnd < topAtStart, "滚动到底部后视窗偏移推进");
+  assert.equal(mm.children[59].classList.contains("mm-culled"), false, "末尾刻度进入当前可视视窗");
+});

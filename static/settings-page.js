@@ -282,7 +282,7 @@ $("btn-notify-test").onclick = () => {
 const ACCENT_KEY = "xc-accent";
 const ACCENT_CUSTOM_KEY = "xc-accent-custom";
 const ACCENTS = [   // name 经 accentName() 现取: 数组本身只存颜色与 id
-  { id: "gray",   dark: "#b9bec7", light: "#757b85" },
+  { id: "gray",   dark: "#b9bec7", light: "#18181b" },
   { id: "blue",   dark: "#6aa6ff", light: "#2f6fd6" },
   { id: "violet", dark: "#8b80f9", light: "#6a5be0" },
   { id: "green",  dark: "#4ade80", light: "#17803b" },
@@ -512,23 +512,25 @@ mqDark.addEventListener("change", () => {
  * 两个键、两个变量, 互不影响。 */
 const FS_UI_KEY = "xc-fs-ui";
 const FS_CHAT_KEY = "xc-fs-chat";
-const FS_UI_BASE = 14;      // CSS 基准: 界面基础字号
-const FS_CHAT_BASE = 14;    // CSS 基准: 聊天内容基础字号
+const FS_UI_BASE = 14;        // CSS 基准: 界面基础字号
+const FS_CHAT_BASE = 14;      // CSS 基准: 聊天内容基础字号
+const FS_UI_DEFAULT = 14.5;   // 出厂默认界面字号
+const FS_CHAT_DEFAULT = 14;   // 出厂默认聊天字号
 const FS_UI_RANGE = [10, 24];
 const FS_CHAT_RANGE = [10, 24];
-function fsPref(key, base, range) {
+function fsPref(key, fallback, range) {
   const v = parseFloat(localStorage.getItem(key));
-  return Number.isFinite(v) && v >= range[0] && v <= range[1] ? v : base;
+  return Number.isFinite(v) && v >= range[0] && v <= range[1] ? v : fallback;
 }
-function fsUiPref()   { return fsPref(FS_UI_KEY, FS_UI_BASE, FS_UI_RANGE); }
-function fsChatPref() { return fsPref(FS_CHAT_KEY, FS_CHAT_BASE, FS_CHAT_RANGE); }
+function fsUiPref()   { return fsPref(FS_UI_KEY, FS_UI_DEFAULT, FS_UI_RANGE); }
+function fsChatPref() { return fsPref(FS_CHAT_KEY, FS_CHAT_DEFAULT, FS_CHAT_RANGE); }
 function applyFontSize() {
   const st = document.documentElement.style;
   st.setProperty("--fs-ui", (fsUiPref() / FS_UI_BASE).toFixed(4));
   st.setProperty("--fs-chat", (fsChatPref() / FS_CHAT_BASE).toFixed(4));
 }
 /* 输入即时生效; 清空或非法值在失焦时回退默认并回显 */
-function bindFsInput(inpId, key, base, range) {
+function bindFsInput(inpId, key, fallback, range) {
   const inp = $(inpId);
   inp.addEventListener("input", () => {
     const v = parseFloat(inp.value.trim());
@@ -543,13 +545,13 @@ function bindFsInput(inpId, key, base, range) {
   inp.addEventListener("blur", () => {
     const v = parseFloat(inp.value.trim());
     if (!(Number.isFinite(v) && v >= range[0] && v <= range[1])) localStorage.removeItem(key);
-    inp.value = String(fsPref(key, base, range));
+    inp.value = String(fsPref(key, fallback, range));
     inp.classList.remove("invalid");
     applyFontSize();
   });
 }
-bindFsInput("fs-ui-input", FS_UI_KEY, FS_UI_BASE, FS_UI_RANGE);
-bindFsInput("fs-code-input", FS_CHAT_KEY, FS_CHAT_BASE, FS_CHAT_RANGE);
+bindFsInput("fs-ui-input", FS_UI_KEY, FS_UI_DEFAULT, FS_UI_RANGE);
+bindFsInput("fs-code-input", FS_CHAT_KEY, FS_CHAT_DEFAULT, FS_CHAT_RANGE);
 applyFontSize();
 
 /* ---------- 壁纸亮度: 0-100 滑块, 50=默认观感, 持久化 localStorage ----------

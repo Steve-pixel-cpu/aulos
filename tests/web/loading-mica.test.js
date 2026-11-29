@@ -59,7 +59,18 @@ test("无云母偏好: 页面保持实底, 不透(默认路径)", () => {
   const de = dom.window.document.documentElement;
   assert.ok(!de.classList.contains("fluent-mica"), "不得挂云母让位类");
   assert.ok(!de.classList.contains("data-mica"), "不得挂 data-mica");
-  assert.match(CSS_RULE, /background:\s*#f7f6f3/, "浅色实底规则存在");
+  assert.match(CSS_RULE, /background:\s*#fcfcfd/, "浅色实底规则存在(对齐 app.css --bg)");
+  assert.match(CSS_RULE, /html\.dark body\s*\{[^}]*background:\s*#18181c/, "深色实底规则存在(对齐 app.css --bg)");
+});
+
+test("默认开机动画包含矢量双管声波 SVG 演绎且无色带背景光晕圈", () => {
+  assert.match(HTML, /<svg class="boot-svg" viewBox="0 0 512 512"/, "内联 512 基准矢量 SVG 徽标存在");
+  assert.match(HTML, /class="svg-pipe-trace"/, "双管流光勾勒路径存在");
+  assert.match(HTML, /class="svg-wave inner"/, "声波谐振圆弧存在");
+  assert.match(HTML, /class="boot-eq"/, "微型声谱律动指示器存在");
+  assert.match(HTML, /has-user-icon/, "用户上传自定义图标切换逻辑存在");
+  assert.ok(!/\.boot-glow/.test(CSS_RULE), "不得包含会产生色带圈的全屏径向光晕层");
+  assert.ok(!/\.boot-ripple/.test(CSS_RULE), "不得包含图标外围扩散边框光晕圈");
 });
 
 test("持云母偏好但无壳: 不得透明(本 bug 主断言)", async () => {

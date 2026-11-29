@@ -39,3 +39,30 @@ test("mica 模式: sa-panel 与 plan-panel 同坐裸云母(不透明底遮死右
   assert.match(rule(':root[data-mica="1"] #pane.plan-open > #plan-panel'), /transparent/);
   assert.match(rule(':root[data-mica="1"] #pane.sa-open > #sa-panel'), /transparent/);
 });
+
+test("高级感架构精修: 内嵌画布 #pane、代码块去阴影与播放键悬浮显色存在", () => {
+  assert.match(CSS, /#pane\s*\{[^}]*border-radius:\s*12px/, "#pane 应具内嵌画布圆角");
+  assert.match(CSS, /\.msg\.assistant\.cont\s+\.avatar\s*\{[^}]*visibility:\s*hidden/, "同轮续写段落应隐藏重复头像");
+  assert.match(CSS, /\.mb-btn\.mb-play:hover\s*\{[^}]*color:\s*#fff/, "播放按钮悬浮必须显式保持白色图标防消失");
+  assert.match(CSS, /\.code-wrap\s*\{[^}]*box-shadow:\s*none/, "代码块采用扁平嵌入样式无厚重外阴影");
+});
+
+test("同轮连续 assistant 段落标记 .cont, 跨用户消息重置", () => {
+  const { loadApp } = require("./helpers");
+  const { window } = loadApp();
+  const col = window.document.createElement("div");
+  window.addUserBubble("第一问", null, col);
+  window.addAssistantBubble("<p>首段</p>", "首段", col);
+  const tg = window.document.createElement("div");
+  tg.className = "tool-group";
+  col.appendChild(tg);
+  window.addAssistantBubble("<p>工具后续段</p>", "工具后续段", col);
+  window.addUserBubble("第二问", null, col);
+  window.addAssistantBubble("<p>新一轮首段</p>", "新一轮首段", col);
+
+  const assts = [...col.querySelectorAll(".msg.assistant")];
+  assert.equal(assts.length, 3);
+  assert.equal(assts[0].classList.contains("cont"), false, "首段保留头像");
+  assert.equal(assts[1].classList.contains("cont"), true, "同轮隔工具组的后续段落标记 .cont");
+  assert.equal(assts[2].classList.contains("cont"), false, "用户新消息后的首段恢复头像");
+});

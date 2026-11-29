@@ -635,7 +635,7 @@ function renderSessionList() {
   for (const [wd, items] of named) {
     const collapsed = state.collapsedProjects.has(wd) && !q;   // 搜索时强制展开
     const header = document.createElement("div");
-    header.className = "project-item" + (collapsed ? " collapsed" : "");
+    header.className = "project-item" + (collapsed ? " collapsed" : "") + (!items.length ? " is-empty" : "");
     header.innerHTML = FOLDER_SVG + '<span class="p-name"></span>'
       + '<span class="p-count"></span>'
       + t("sidebar.061") + PLUS_SMALL_SVG + '</button>'
@@ -689,15 +689,9 @@ function renderSessionList() {
     }
     list.appendChild(header);
     if (collapsed) continue;
-    /* 空项目占位: 手动添加还没开过会话的项目（或会话全部置顶/搜索过滤
-     * 后为空）——一行「暂无任务」灰字, 与参考 UI 一致 */
-    if (!items.length) {
-      const e = document.createElement("div");
-      e.className = "list-empty in-proj";
-      e.textContent = t("sidebar.095");
-      list.appendChild(e);
-      continue;
-    }
+    /* 空项目减负: 常态下不再额外展开一行「暂无任务」造成多个空项目连续刷屏;
+     * 仅在搜索过滤语境下若组头保留则静默跳过子项渲染 */
+    if (!items.length) continue;
     /* 「显示更多」递进展开: 搜索态/激活会话在可见窗口之外时强制全量,
      * 避免点开的项目里当前对话条目"看不见" */
     const reveal = revealCount(state.projectReveal.get(wd), items.length);
