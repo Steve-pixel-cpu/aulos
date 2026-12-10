@@ -2590,14 +2590,19 @@ function addNoteBubble(kind, text) {
     const body = document.createElement("pre");
     body.className = "err-body";
     const raw = String(text);
-    // 结构化提取: HTTP 状态码 · 错误码 — message 摘要; 不匹配则退回首行截断
+    // 结构化提取: 状态码/错误码红色强调 + message 摘要次级灰; 无结构则整行截断
     const code = raw.match(/Error code:\s*(\d+)/);
     const errCode = raw.match(/'code':\s*'([\w-]+)'/);
     const errMsg = raw.match(/'message':\s*'([^']{4,160})/);
-    let title = [code && code[1], errCode && errCode[1]].filter(Boolean).join(" · ");
-    if (errMsg) title += (title ? " — " : "") + errMsg[1].slice(0, 110);
-    else if (!title) title = raw.slice(0, 100) + (raw.length > 100 ? "…" : "");
-    headEl.textContent = "✗ " + title;
+    headEl.textContent = "";
+    if (code || errCode) {
+      const badge = document.createElement("b");
+      badge.textContent = [code && code[1], errCode && errCode[1]].filter(Boolean).join(" · ");
+      headEl.append(badge);
+      if (errMsg) headEl.append(" — " + errMsg[1].slice(0, 110));
+    } else {
+      headEl.textContent = raw.slice(0, 100) + (raw.length > 100 ? "…" : "");
+    }
     body.textContent = raw;
     body.hidden = true;
     const toggle = document.createElement("button");

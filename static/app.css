@@ -1203,26 +1203,32 @@
   }
   .note.warn { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 26%, transparent); }
   .note.err  { color: var(--err); background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 26%, transparent); }
-  /* 错误卡: 标题行红 + 详情原文折叠(次级灰 pre), 替代整段红字平铺 */
+  /* 错误卡: Antigravity 风格——无叉号、素底描边, 标题行只靠左侧细红线示意,
+   * 原文折叠进次级灰详情区(与思考行同语言: surface-2 + border) */
   .note.err-card {
-    max-width: 100%; padding: 10px 14px;
-    background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 18%, transparent);
+    max-width: 100%; padding: 9px 13px;
+    background: var(--surface-2);
+    border-color: var(--border);
+    border-left: 2px solid var(--err);
   }
   .note.err-card .err-head {
-    color: var(--err); font-weight: 500;
+    color: var(--text-2); font-weight: 500;
     overflow-wrap: anywhere;
   }
+  .note.err-card .err-head b {
+    color: var(--err); font-weight: 600;
+  }
   .note.err-card .err-toggle {
-    margin-top: 4px; padding: 0; border: none; background: none;
+    margin-top: 3px; padding: 0; border: none; background: none;
     font-size: calc(11.5px * var(--fs-ui)); color: var(--text-3);
-    cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px;
+    cursor: pointer;
   }
   .note.err-card .err-toggle:hover { color: var(--text-2); }
   .note.err-card .err-body {
-    margin: 8px 0 0; padding: 8px 10px;
+    margin: 7px 0 0; padding: 8px 10px;
     font-size: calc(11.5px * var(--fs-ui)); line-height: 1.55;
-    color: var(--text-2); background: color-mix(in srgb, var(--err) 5%, transparent);
-    border-radius: var(--r-sm);
+    color: var(--text-3); background: var(--surface);
+    border: 1px solid var(--border); border-radius: var(--r-sm);
     white-space: pre-wrap; overflow-wrap: anywhere;
     max-height: 200px; overflow-y: auto;
     font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, monospace;
