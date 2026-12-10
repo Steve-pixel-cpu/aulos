@@ -1385,7 +1385,12 @@
     display: inline-flex; align-items: center; justify-content: center;
     width: 28px; height: 28px; padding: 0; flex: none;
     border: none; background: none; border-radius: 8px; color: var(--text-2);
+    /* 显式 display 会覆盖 [hidden] 的 UA 默认 display:none——
+     * 没有这条, JS 设 btn.hidden=true 也藏不掉(20261210 实测:
+     * 未对话的新会话仍显示空环, 本条是修复的一半; 另一半在
+     * renderCtxCard 空数据分支补 btn.hidden=true) */
   }
+  #btn-ctx[hidden] { display: none; }
   #btn-ctx:hover { background: var(--hover); }
   #btn-ctx.open { background: var(--hover); }
   #btn-ctx svg { width: 18px; height: 18px; }

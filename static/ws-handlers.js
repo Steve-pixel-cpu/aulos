@@ -2371,9 +2371,10 @@ function renderCtxCard() {
   const btn = document.getElementById("btn-ctx");
   if (!card || !btn) return;
   const empty = document.getElementById("ctx-empty");
-  if (!ctxStats.in || !ctxStats.window) {   // 无数据: 按钮常驻(空环), 卡片显占位文案
+  if (!ctxStats.in || !ctxStats.window) {   // 无数据: 按钮隐藏(未对话的新会话), 卡片显占位文案
     card.classList.remove("open");
     btn.setAttribute("aria-expanded", "false");
+    btn.hidden = true;                      // 修复: 空读数不显示环形按钮
     if (empty) empty.hidden = false;
     card.querySelectorAll(".ctx-row, .ctx-bar").forEach(el => { el.style.display = "none"; });
     return;
