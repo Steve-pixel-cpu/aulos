@@ -409,6 +409,7 @@
     font-weight: 600; letter-spacing: .04em;
   }
   .list-empty { font-size: calc(12.5px * var(--fs-ui)); color: var(--text-3); margin: 4px 18px; }
+  .list-empty.in-tasks { margin-left: 32px; }
   /* 空项目占位: 缩进对齐组内条目（.session-item.in-project 的 26px 缩进口径） */
   .list-empty.in-proj { margin: 2px 18px 4px 44px; }
 
@@ -471,7 +472,7 @@
   .list-label-row.tappable { cursor: pointer; }
   .task-collapsed-ph {
     font-size: calc(12.5px * var(--fs-ui)); color: var(--text-3);
-    margin: 1px 18px; padding: 0 8px; height: 26px;
+    margin: 1px 18px 1px 32px; padding: 0 8px; height: 26px;
     display: flex; align-items: center; cursor: pointer;
     border-radius: var(--r-sm); transition: background .12s;
   }
@@ -4340,8 +4341,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .list-empty {
     margin: 4px 18px;
   }
+  .list-empty.in-tasks { margin-left: 32px; }
   .task-collapsed-ph {
-    margin: 1px 10px;
+    margin: 1px 10px 1px 32px;
     padding: 0 8px;
   }
 
@@ -4399,6 +4401,12 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     width: calc(100% - 42px);
     padding: 0 8px 0 9px;
   }
+  /* 任务区子会话: 与项目组子会话同一缩进栅格(32px), 对齐「任务」标题文字 */
+  .session-item.in-tasks {
+    margin: 1px 10px 1px 32px;
+    width: calc(100% - 42px);
+    padding: 0 8px 0 9px;
+  }
   .session-item:not(.archived-item):not(.running):not(.unread):not(.awaiting-plan) .s-ico {
     display: none;
   }
@@ -4409,9 +4417,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     position: relative;
   }
   .show-more-row.in-tasks {
-    margin: 1px 10px;
-    width: calc(100% - 20px);
-    padding: 0 8px;
+    margin: 1px 10px 1px 32px;
+    width: calc(100% - 42px);
+    padding: 0 8px 0 9px;
   }
   /* 会话字色与右侧日期主次分层: 未选中柔和次级灰, 激活纯黑微粗且无内描边/无粉条, 日期退作极淡背景参考 */
   .session-item .title {

@@ -755,7 +755,7 @@ function renderSessionList() {
   list.appendChild(taskRow);
   if (!loose.length) {
     const e = document.createElement("div");
-    e.className = "list-empty";
+    e.className = "list-empty in-tasks";
     e.textContent = t("sidebar.066");
     list.appendChild(e);
   } else if (taskCollapsed) {
@@ -775,7 +775,11 @@ function renderSessionList() {
     const activeIdx = loose.findIndex(s => s.id === state.sessionId);
     const forceAll = !!q || activeIdx >= tReveal;
     const visible = forceAll ? loose.length : tReveal;
-    for (const s of loose.slice(0, visible)) list.appendChild(makeSessionItem(s));
+    for (const s of loose.slice(0, visible)) {
+      const it = makeSessionItem(s);
+      it.classList.add("in-tasks");   // 与项目组子会话同一缩进栅格
+      list.appendChild(it);
+    }
     if (!forceAll && loose.length > SIDEBAR_REVEAL_STEP) {
       const extra = loose.length - visible;
       list.appendChild(makeShowMoreRow(extra, true, () => {
