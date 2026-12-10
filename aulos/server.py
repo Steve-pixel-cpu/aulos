@@ -1072,8 +1072,7 @@ def _backfill_session_models() -> int:
     active = _provider_cfg.get("active") or {}
     prov = next((p for p in _provider_cfg.get("providers", [])
                  if p.get("id") == active.get("provider") and p.get("enabled")), None)
-    if prov is None or not any(m.get("id") == active.get("model")
-                               for m in (prov.get("models") or [])):
+    if prov is None or not active.get("model"):
         return 0   # 全局无效: 维持跟随语义, 不落垃圾记录
     n = 0
     for sid in store.list_sessions():
@@ -2219,11 +2218,13 @@ async def api_create_session(payload: Optional[dict] = Body(None)):
     # 自己的记录, 一直在"跟随全局"。创建瞬间把当前全局 active 钉进去,
     # 之后全局切换只影响更新的会话。active 未配置/供应商无效时不落垃圾
     # 记录, 维持跟随语义（同 _pin_session_model 的守卫）。
+    # 20261210: 去掉「模型必须在 models 列表枚举过」的校验（同
+    # _pin_session_model）——自定义 OpenAI 兼容端点常不枚举模型, 校验
+    # 会让这类会话固化失败, 永远跟随全局, 被任何全局切换掀翻。
     active = _provider_cfg.get("active") or {}
     prov = next((p for p in _provider_cfg.get("providers", [])
                  if p.get("id") == active.get("provider") and p.get("enabled")), None)
-    if prov is not None and any(m.get("id") == active.get("model")
-                                for m in (prov.get("models") or [])):
+    if prov is not None and active.get("model"):
         store.set_model(sid, str(active["provider"]), str(active["model"]))
     _pending_sessions.add(sid)
     return {"id": sid, "workdir": workdir}
