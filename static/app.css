@@ -4459,10 +4459,10 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   #conn-state .dot {
     width: 6px; height: 6px;
   }
-  #conn-state.on .dot {
-    background: var(--ok);
-    box-shadow: 0 0 4px color-mix(in srgb, var(--ok) 50%, transparent);
-  }
+  /* 正常连接: 圆点整个隐藏, 只留浅灰文字(异常/连接中红黄点照常出现) */
+  #conn-state.on .dot { display: none; }
+  #conn-state.on { opacity: .8; }
+  #conn-state.on:hover { opacity: 1; }
   #conn-state.wait .dot {
     box-shadow: 0 0 4px color-mix(in srgb, var(--warn) 50%, transparent);
   }
