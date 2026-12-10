@@ -4755,6 +4755,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     background: var(--accent);
     opacity: 1;
   }
+  /* 点击定位后按钮获得焦点, Chromium 默认黑色 focus ring 会叠在粉色刻度上
+   * (用户所见「粉线杂着黑线」)——指针交互的场景不需要键盘焦点环, 摘掉 */
+  .mm-tick:focus { outline: none; }
   #msg-minimap:hover .mm-tick.active {
     opacity: 1;
   }
