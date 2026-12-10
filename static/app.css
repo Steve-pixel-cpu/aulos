@@ -2542,10 +2542,12 @@
   transition: color .12s, background .12s, border-color .12s, box-shadow .12s;
 }
 .sa-tab:hover { color: var(--text-1); background: var(--hover); }
+/* 选中态与主界面同一语言(--active 灰底+主文字色), 不再用强调色——
+ * 面板选项卡是导航层级, 不是内容强调(用户反馈: 用主界面的灰色) */
 .sa-tab.on {
-  color: var(--text-1); background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  box-shadow: 0 1px 4px rgba(0,0,0,.05);
+  color: var(--text-1); background: var(--active);
+  border-color: var(--border);
+  box-shadow: none;
 }
 .sa-tab .sa-tab-label {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2561,7 +2563,7 @@
  * 轨道 border-strong + 顶部 accent 亮段）/ 完成 绿 / 失败 红 */
 .sa-tab.running .sa-dot {
   background: transparent; opacity: 1;
-  border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  border: 2px solid var(--border-strong); border-top-color: var(--text-2);
   animation: spin .8s linear infinite;
 }
 .sa-tab.done-ok .sa-dot { background: var(--ok); opacity: 1; }
@@ -2592,7 +2594,7 @@
   transition: all .15s;
 }
 #sa-scroll-btn.show { display: inline-flex; }
-#sa-scroll-btn:hover { color: var(--text); border-color: var(--accent-border); }
+#sa-scroll-btn:hover { color: var(--text); border-color: var(--border-strong); }
 
 #plan-panel {
   display: none;
@@ -2635,7 +2637,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   border-bottom: 1px solid var(--border);
   font-weight: 600; font-size: 13.5px; color: var(--text-2);
 }
-#plan-head svg { color: var(--accent); }
+#plan-head svg { color: var(--text-2); }
 #plan-title { flex: 1; }
 /* 复制按钮: 与关闭钮同族但带文案, 主色弱化为文字色, hover 点亮 */
 #plan-copy {
@@ -2661,11 +2663,11 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   font-family: inherit;
   transition: color .12s, border-color .12s, background .12s;
 }
-#plan-hist:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+#plan-hist:hover { color: var(--text); border-color: var(--border-strong); background: var(--hover); }
 /* 历史计划列表 */
 .pl-hist-back {
   border: none; background: none; cursor: pointer; font-family: inherit;
-  color: var(--accent); font-size: 13px; font-weight: 600; padding: 2px 0;
+  color: var(--text-2); font-size: 13px; font-weight: 600; padding: 2px 0;
   margin-bottom: 10px;
 }
 .pl-hist-back:hover { text-decoration: underline; }
@@ -2697,7 +2699,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
 .pl-st-completed { color: var(--ok, #3f9b6e); border-color: color-mix(in srgb, var(--ok, #3f9b6e) 45%, var(--border)); }
 /* 可点击重看的计划卡: 头行手型 + hint 提示 */
 .plan-card.plan-viewable .plan-head { cursor: pointer; }
-.plan-card.plan-viewable .plan-head:hover .pr-title { color: var(--accent); }
+.plan-card.plan-viewable .plan-head:hover .pr-title { color: var(--text); }
 .plan-card .pl-hist-hint { font-size: 11px; color: var(--text-3); font-weight: 400; margin-left: 6px; }
 
 #plan-body {
@@ -3974,7 +3976,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .tool-row.sa-card .tname2 { color: var(--text-2); }
   .tool-row.sa-card .tdesc { color: var(--text-3); }
   .tool-row.sa-card .sa-type {
-    color: var(--accent); font-weight: 600; cursor: pointer;
+    color: var(--text-2); font-weight: 600; cursor: pointer;
   }
   .tool-row.sa-card .sa-type:hover { text-decoration: underline; text-underline-offset: 3px; }
   /* 嵌套对话流: 子代理自己的思考/工具调用。无内联降级视图后列以游离
