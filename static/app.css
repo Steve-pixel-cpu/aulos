@@ -1216,7 +1216,7 @@
     overflow-wrap: anywhere;
   }
   .note.err-card .err-head b {
-    color: var(--err); font-weight: 600;
+    color: var(--text); font-weight: 600;
   }
   .note.err-card .err-toggle {
     margin-top: 3px; padding: 0; border: none; background: none;

@@ -2599,7 +2599,7 @@ function addNoteBubble(kind, text) {
       const badge = document.createElement("b");
       badge.textContent = [code && code[1], errCode && errCode[1]].filter(Boolean).join(" · ");
       headEl.append(badge);
-      if (errMsg) headEl.append(" — " + errMsg[1].slice(0, 110));
+      if (errMsg) headEl.append(" — " + errMsg[1].slice(0, 110) + "…");
     } else {
       headEl.textContent = raw.slice(0, 100) + (raw.length > 100 ? "…" : "");
     }
