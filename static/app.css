@@ -1306,8 +1306,9 @@
   .mm-tick.active { background: var(--text-2); opacity: 1; }
   @supports (background: color-mix(in srgb, red 50%, blue)) {
     .mm-tick {
-      /* 悬停波纹里颜色也随 --f 渐变: 邻刻度半亮, 比开关式变色丝滑 */
-      background: color-mix(in srgb, var(--text-2) calc(var(--f, 0) * 100%), var(--border-strong));
+      /* 悬停波纹里颜色也随 --f 渐变, 但上限 55% --text-2: 刻度再亮也是中浅灰,
+       * 不与强调色 active 刻度形成「粉线+黑线」的叠线观感 */
+      background: color-mix(in srgb, var(--text-2) calc(var(--f, 0) * 55%), var(--border-strong));
     }
   }
   /* 预览卡: 固定定位(JS 按刻度位置写入 left/top, 出现在刻度右侧) */
