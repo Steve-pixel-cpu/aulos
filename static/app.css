@@ -4357,10 +4357,10 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     transition: background .12s, opacity .14s;
   }
   .project-item > svg {
-    opacity: .7;
+    opacity: .85;
   }
   .project-item .p-name {
-    color: var(--text-2);
+    color: var(--text);
     font-size: calc(12.5px * var(--fs-ui));
     font-weight: 500;
   }
