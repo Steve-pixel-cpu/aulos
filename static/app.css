@@ -1203,6 +1203,30 @@
   }
   .note.warn { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 26%, transparent); }
   .note.err  { color: var(--err); background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 26%, transparent); }
+  /* 错误卡: 标题行红 + 详情原文折叠(次级灰 pre), 替代整段红字平铺 */
+  .note.err-card {
+    max-width: 100%; padding: 10px 14px;
+    background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 18%, transparent);
+  }
+  .note.err-card .err-head {
+    color: var(--err); font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .note.err-card .err-toggle {
+    margin-top: 4px; padding: 0; border: none; background: none;
+    font-size: calc(11.5px * var(--fs-ui)); color: var(--text-3);
+    cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px;
+  }
+  .note.err-card .err-toggle:hover { color: var(--text-2); }
+  .note.err-card .err-body {
+    margin: 8px 0 0; padding: 8px 10px;
+    font-size: calc(11.5px * var(--fs-ui)); line-height: 1.55;
+    color: var(--text-2); background: color-mix(in srgb, var(--err) 5%, transparent);
+    border-radius: var(--r-sm);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    max-height: 200px; overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Consolas, monospace;
+  }
   /* 预算横幅的"继续"按钮: 描边胶囊, 前景随 note 颜色 */
   .note .note-act {
     margin-left: 10px; padding: 2px 14px;
