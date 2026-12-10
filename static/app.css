@@ -4366,9 +4366,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   }
   .project-item:hover .p-name { color: var(--text); }
   .project-item:hover > svg { opacity: .95; }
-  /* 空项目降噪: 退为轻量灰度不与活跃项目抢视线, 悬停恢复清晰可操作 */
+  /* 空项目降噪: 轻量灰度不与活跃项目抢视线, 悬停恢复清晰可操作 */
   .project-item.is-empty {
-    opacity: .56;
+    opacity: .8;
   }
   .project-item.is-empty:hover {
     opacity: 1;
@@ -4437,7 +4437,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .session-item .meta {
     font-size: calc(10.5px * var(--fs-ui));
     color: var(--text-3);
-    opacity: .54;
+    opacity: .85;
     font-variant-numeric: tabular-nums;
   }
   .session-item.active .meta {
