@@ -4733,11 +4733,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     height: 2px;
     background: var(--text-3);
     opacity: calc(.34 + .66 * var(--f, 0));
-    transition:
-      top .22s cubic-bezier(.22, 1, .36, 1),
-      width .42s cubic-bezier(.22, 1, .36, 1),
-      opacity .18s ease,
-      background .18s ease;
+    /* 只保留透明度/颜色的淡入淡出; top 不做过渡——刻度坐标随滚动
+     * 每帧重算, 加缓动会呈现为整列上下『跳动』(用户反馈移除) */
+    transition: opacity .18s ease, background .18s ease;
   }
   #msg-minimap:hover .mm-tick {
     opacity: calc(.42 + .58 * var(--f, 0));
