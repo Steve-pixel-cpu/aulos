@@ -2583,21 +2583,21 @@ function addNoteBubble(kind, text) {
   const div = document.createElement("div");
   div.className = "note " + kind;
   if (kind === "err") {
-    // 错误卡: 标题行(✗ + 首行/摘要) + 详情折叠原文, 整段 JSON/URL 不再平铺刷屏
+    // 错误卡: 标题行(✗ + 结构化摘要) + 详情折叠原文, 整段 JSON/URL 不再平铺刷屏
     div.classList.add("err-card");
-    const head = document.createElement("div");
-    head.className = "err-head";
+    const headEl = document.createElement("div");
+    headEl.className = "err-head";
     const body = document.createElement("pre");
     body.className = "err-body";
     const raw = String(text);
     // 结构化提取: HTTP 状态码 · 错误码 — message 摘要; 不匹配则退回首行截断
     const code = raw.match(/Error code:\s*(\d+)/);
-    const apiKey = raw.match(/'code':\s*'([\w-]+)'/);
-    const msg = raw.match(/'message':\s*'([^']{4,160})/);
-    let head = [code && code[1], apiKey && apiKey[1]].filter(Boolean).join(" · ");
-    if (msg) head += (head ? " — " : "") + msg[1].slice(0, 110);
-    else if (!head) head = raw.slice(0, 100) + (raw.length > 100 ? "…" : "");
-    head = "✗ " + head;
+    const errCode = raw.match(/'code':\s*'([\w-]+)'/);
+    const errMsg = raw.match(/'message':\s*'([^']{4,160})/);
+    let title = [code && code[1], errCode && errCode[1]].filter(Boolean).join(" · ");
+    if (errMsg) title += (title ? " — " : "") + errMsg[1].slice(0, 110);
+    else if (!title) title = raw.slice(0, 100) + (raw.length > 100 ? "…" : "");
+    headEl.textContent = "✗ " + title;
     body.textContent = raw;
     body.hidden = true;
     const toggle = document.createElement("button");
@@ -2608,7 +2608,7 @@ function addNoteBubble(kind, text) {
       body.hidden = !body.hidden;
       toggle.textContent = body.hidden ? "详情" : "收起";
     });
-    div.append(head, toggle, body);
+    div.append(headEl, toggle, body);
   } else {
     div.textContent = (kind === "warn" ? "⚠ " : "") + text;
   }
