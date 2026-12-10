@@ -4454,10 +4454,10 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .side-bottom {
     border-top: none;
     padding: 7px 10px 8px 12px;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 2px;
   }
-  /* 底栏精修: 图标钮 26px 等距右齐(右缘 10px 对齐侧栏纵向栅格) */
+  /* 底栏精修: 图标钮 26px 等距(设置/桌宠/电台 居左排列) */
   .side-bottom .icon-btn {
     width: 26px; height: 26px; border-radius: 8px;
     opacity: .82;
