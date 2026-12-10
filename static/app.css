@@ -4739,17 +4739,20 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
       background .18s ease;
   }
   #msg-minimap:hover .mm-tick {
-    opacity: calc(.48 + .52 * var(--f, 0));
+    opacity: calc(.42 + .58 * var(--f, 0));
   }
   @supports (background: color-mix(in srgb, red 50%, blue)) {
     .mm-tick {
-      background: color-mix(in srgb, var(--text) calc(var(--f, 0) * 100%), var(--text-3));
+      /* 波纹染色上限 60% --text-2(中灰): 不再拉到近黑 --text,
+       * 否则强调色 active 刻度紧贴黑刻度, 视觉上叠成一块 */
+      background: color-mix(in srgb, var(--text-2) calc(var(--f, 0) * 60%), var(--text-3));
     }
   }
   .mm-tick.active {
-    height: 2.5px;
+    height: 3px;
+    border-radius: 1.5px;
     background: var(--accent);
-    opacity: .9;
+    opacity: 1;
   }
   #msg-minimap:hover .mm-tick.active {
     opacity: 1;
