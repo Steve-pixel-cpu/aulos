@@ -357,10 +357,16 @@ def _apply_provider_config(cfg: dict) -> None:
     # 模型——不发广播, 前端还显示旧回显值, 就是"显示 A 调用 B"
     # （20261030 实测: 草稿态切 4.7 → 切到老会话续聊, 实际用的 4.7）。
     # 只通知跟随态的会话: 有显式模型记录/固化值的会话不受全局影响。
+    # 20261210 加固: 已开过对话（runtime 已组装）的跟随态会话完全不动——
+    # 不翻模型也不改显示。它显示的旧值就是它正在执行的值, 一致; 全局切换
+    # 后若发 model_changed 会把显示改成新全局, 而执行端 runtime._model
+    # 仍是旧值, 又退回「显示 A 调用 B」。跟随态历史会话的下一次轮次入口
+    # （user 分支）有 _pin_session_model 兜底固化, 那时才跟着全局走一次。
     active = cfg.get("active") or {}
     if active.get("provider") and active.get("model"):
         for ws in list(_sessions.values()):
-            if ws.model_provider is None and ws.model_id is None:
+            if (ws.model_provider is None and ws.model_id is None
+                    and ws.runtime is None):
                 ws.broadcast({
                     "type": "model_changed",
                     "session_id": ws.session_id,
@@ -1025,15 +1031,19 @@ def _pin_session_model(web_session: WebSession) -> None:
     全局 active 的改动（草稿态下拉 / 设置页）只应影响之后新建的会话; 此前
     无记录的会话持续"跟随全局", 改一次全局会把所有存量会话的模型一起掀翻
     （显示与执行同时变）。在首轮 runtime 组装前调用, 组装取的就是固化值。
-    已有显式记录的会话不动; 全局未配置或指向无效供应商/模型时不落垃圾
-    记录, 维持跟随语义。"""
+    已有显式记录的会话不动; 全局未配置时不落垃圾记录, 维持跟随语义。
+
+    20261210 修复: 原实现要求 active 模型在该供应商 models 列表里枚举过,
+    否则静默 return——自定义 OpenAI 兼容端点常常不枚举模型, 这些会话永远
+    固化不了, 之后任何一次全局切换都会把正在对话的它连模型带显示一起掀翻
+    （"另一会话的模型干扰本会话"）。改为: 供应商存在且启用即固化, 模型
+    不在列表也照记——列表只是展示辅助, 不是有效性判据。"""
     if web_session.model_id is not None:
         return
     active = _provider_cfg.get("active") or {}
     prov = next((p for p in _provider_cfg.get("providers", [])
                  if p.get("id") == active.get("provider") and p.get("enabled")), None)
-    if prov is None or not any(m.get("id") == active.get("model")
-                               for m in (prov.get("models") or [])):
+    if prov is None or not active.get("model"):
         return
     web_session.model_provider = str(active["provider"])
     web_session.model_id = str(active["model"])
@@ -2784,6 +2794,13 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
                 except Exception as e:
                     emit_error(t("server.027", {"p0": e}))
                     continue
+                # runtime 已存在且本会话仍是跟随态（历史固化被跳过的会话）:
+                # 组装后全局可能变过多次, runtime._model 停在组装那一刻——
+                # 对齐到当前固化值, 否则显示 A（固化回显）执行 B（旧组装值）
+                if (web_session.runtime is not None
+                        and web_session.model_id is not None
+                        and web_session.runtime.model != web_session.model_id):
+                    web_session.runtime.set_model(web_session.model_id)
                 _start_turn(web_session, text, web_session.broadcast,
                             attachments=attachments)
 
