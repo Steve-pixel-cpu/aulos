@@ -1465,9 +1465,9 @@ function renderHistoryMessage(m) {
  * WebSocket
  * ============================================================ */
 function setConn(cls, text, title) {
-  $("conn-state").className = cls;
-  $("conn-text").textContent = text;
-  $("conn-state").title = title || "";
+  /* 底栏连接状态指示已移除(常亮绿点无用): 转为 console 记录,
+   * 异常时用户仍可从 F12 看到; renderConn 各调用点无需感知 */
+  console.debug("[conn]", cls, text, title || "");
 }
 
 /* 连接指示器合成显示: 「传输层(WS) × 模型层(LLM)」按语义矩阵取优先。

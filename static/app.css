@@ -585,23 +585,6 @@
     background: var(--surface-3); color: var(--text-2);
     display: inline-flex; align-items: center; justify-content: center;
   }
-  #conn-state {
-    display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
-    font-size: calc(12px * var(--fs-ui)); color: var(--text-2);
-  }
-  #conn-state .dot {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none;
-  }
-  #conn-state.wait .dot {
-    background: var(--warn); box-shadow: 0 0 6px var(--warn);
-    animation: conn-wait 1.4s ease-in-out infinite;
-  }
-  @keyframes conn-wait {
-    0%, 100% { opacity: 1; }
-    50% { opacity: .35; }
-  }
-  #conn-state.on .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
-  #conn-state.err .dot { background: var(--err); }
 
   /* ============ 右侧主区 ============ */
   #pane { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); position: relative; }
@@ -4446,26 +4429,11 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
 
   .side-bottom {
     border-top: none;
-    padding: 7px 10px 8px 18px;
+    padding: 7px 10px 8px 12px;
+    justify-content: flex-end;
     gap: 2px;
   }
-  /* 底栏精修: 状态圆点降噪(6px、光晕减淡), 文字退一档灰;
-   * 图标钮 26px 等距右齐(右缘 10px 对齐侧栏纵向栅格) */
-  #conn-state {
-    gap: 7px;
-    font-size: calc(11.5px * var(--fs-ui));
-    color: var(--text-3);
-  }
-  #conn-state .dot {
-    width: 6px; height: 6px;
-  }
-  /* 正常连接: 圆点整个隐藏, 只留浅灰文字(异常/连接中红黄点照常出现) */
-  #conn-state.on .dot { display: none; }
-  #conn-state.on { opacity: .8; }
-  #conn-state.on:hover { opacity: 1; }
-  #conn-state.wait .dot {
-    box-shadow: 0 0 4px color-mix(in srgb, var(--warn) 50%, transparent);
-  }
+  /* 底栏精修: 图标钮 26px 等距右齐(右缘 10px 对齐侧栏纵向栅格) */
   .side-bottom .icon-btn {
     width: 26px; height: 26px; border-radius: 8px;
     opacity: .82;
