@@ -1289,16 +1289,14 @@
   #msg-minimap[hidden] { display: none; }
   .mm-tick {
     position: absolute; left: 4px; transform: translateY(-50%);
-    width: calc(10px + 12px * var(--f, 0)); height: 2px;
+    width: 10px; height: 2px;
     padding: 0; border: none; border-radius: 1px;
     background: var(--border-strong);
     opacity: calc(.5 + .5 * var(--f, 0));
     /* 不抢指针形态: 波纹交互本身就是反馈, 无需手型光标再提示一遍 */
     cursor: default;
-    /* 喷泉波纹: 宽度随 --f 从 10px 连续拉长到 22px, 缓出曲线出丝滑感;
-       左缘固定、向右伸展(同参考样式) */
-    transition: width .45s cubic-bezier(.22, 1, .36, 1),
-                opacity .2s ease, background .2s ease;
+    /* 喷泉波纹: 只渐变透明度, 不拉宽——宽度变化让刻度列粗细杂乱(用户反馈移除) */
+    transition: opacity .2s ease, background .2s ease;
   }
   /* 常驻指示: 当前滚动位置对应的刻度只以颜色+不透明度区分, 不拉长——
      静止时所有刻度等长, 长度变化只属于悬停波纹。
@@ -4747,8 +4745,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     }
   }
   .mm-tick.active {
-    height: 3px;
-    border-radius: 1.5px;
+    height: 2px;
     background: var(--text-2);
     opacity: 1;
   }
