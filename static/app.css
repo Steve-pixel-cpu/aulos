@@ -2577,8 +2577,10 @@
  * scrollbar-gutter: stable——流式内容跨越溢出阈值时原生滚动条(9px)
  * 出现/消失会导致列宽反复跳变(md 代码块流式输出抖动的来源之一) */
 #sa-body { flex: 1; overflow-y: auto; min-height: 0; scrollbar-gutter: stable; }
+/* 面板内对话流与主界面同排版: 复用 --content-w 居中版心与主列内边距,
+ * 不再是自己的全宽+24px 缩进体系(用户反馈: 选项卡流要与主界面统一) */
 #sa-body .sa-stream.hosted {
-  width: auto; margin: 0; padding: 14px 16px 18px;
+  width: var(--content-w); margin: 0 auto; padding: 14px 0 18px;
 }
 /* 面板内"回到底部"悬浮钮: 脱离贴底时出现(流式跟随已让位) */
 #sa-scroll-btn {
@@ -3979,10 +3981,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
    * 节点停泊（不挂 DOM）, 仅面板打开时进 #sa-body —— 但游离列同样
    * 会被事件填充, .hosted 类在面板内去定宽缩进, 全宽渲染。 */
   .sa-stream { min-width: 0; }
-  /* 嵌套流内的工具分组再收一层缩进, 视觉上归属子代理卡片 */
-  .sa-stream .tool-group { margin-left: 24px; }
-  .sa-stream .think-row { margin-left: 24px; }
-  .sa-stream .msg { margin-left: 24px; }
+  /* 面板内元素与主界面同款排版(不再加 24px 二级缩进——版心已由
+   * .hosted 的 --content-w 对齐主界面, 消息/工具组/思考行原样复用) */
 
   /* ---------- 长文本气泡折叠: 主聊天用户长输入与子代理任务提示共用 ----------
    * 视觉与长代码块折叠同语言: 限高 + 底部渐隐 + 悬浮胶囊按钮。
