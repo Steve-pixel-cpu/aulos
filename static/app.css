@@ -2555,19 +2555,19 @@
 /* 类型前缀弱化: 类型字重轻一档, 摘要主体跟随 tab 颜色 */
 .sa-tab .sa-tab-type { color: var(--text-3); font-weight: 500; }
 .sa-tab.on .sa-tab-type { color: var(--text-2); }
-.sa-tab .sa-dot {
-  flex: none; width: 10px; height: 10px; border-radius: 50%;
-  background: var(--text-3); opacity: .45;
-}
-/* 状态点着色: 运行中转圈（与思考行 #thinking .spin 同款语言:
- * 轨道 border-strong + 顶部 accent 亮段）/ 完成 绿 / 失败 红 */
+/* 状态点: 完成态不显示(无点=安静, 用户反馈去绿点); 失败红点保留(需要注意);
+ * 运行中转圈(与思考行同语言: 轨道 border-strong + 顶部 text-2 亮段) */
+.sa-tab .sa-dot { display: none; }
 .sa-tab.running .sa-dot {
+  display: block; flex: none; width: 10px; height: 10px; border-radius: 50%;
   background: transparent; opacity: 1;
   border: 2px solid var(--border-strong); border-top-color: var(--text-2);
   animation: spin .8s linear infinite;
 }
-.sa-tab.done-ok .sa-dot { background: var(--ok); opacity: 1; }
-.sa-tab.done-err .sa-dot { background: var(--err); opacity: 1; }
+.sa-tab.done-err .sa-dot {
+  display: block; flex: none; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--err); opacity: 1;
+}
 #sa-close {
   flex: none; display: inline-flex; align-items: center;
   border: none; background: none; cursor: pointer;
