@@ -47,6 +47,12 @@ test("高级感架构精修: 内嵌画布 #pane、代码块去阴影与播放键
   assert.match(CSS, /\.code-wrap\s*\{[^}]*box-shadow:\s*none/, "代码块采用扁平嵌入样式无厚重外阴影");
 });
 
+test("二轮雕塑级美化守卫: 800px 黄金共轨版心、左置 minimap 与居中回底浮钮", () => {
+  assert.match(CSS, /--content-w:\s*min\(800px,/, "版心应收敛至 800px 黄金阅读与输入宽度");
+  assert.match(CSS, /#msg-minimap\s*\{[^}]*left:\s*10px;\s*right:\s*auto/, "minimap 停靠画布左缘并向右展开波纹与预览卡");
+  assert.match(CSS, /#scroll-btn\s*\{[^}]*left:\s*50%;\s*right:\s*auto/, "回到底部按钮应居中悬浮于输入舱正上方");
+});
+
 test("同轮连续 assistant 段落标记 .cont, 跨用户消息重置", () => {
   const { loadApp } = require("./helpers");
   const { window } = loadApp();

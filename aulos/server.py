@@ -2393,6 +2393,114 @@ async def api_list_dirs(path: str = ""):
     return {"path": str(target), "dirs": dirs}
 
 
+_FILE_PREVIEW_MAX_BYTES = 512 * 1024
+_FILE_SEARCH_SKIP_DIRS = frozenset({
+    ".git", ".venv", "venv", "node_modules", "target", "build",
+    "dist", ".worktrees", "__pycache__", ".mypy_cache", ".pytest_cache",
+})
+
+
+def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]:
+    """解析前端点击的文件路径（支持 file:///、绝对路径、相对路径及工作区内裸文件名查找）。"""
+    from urllib.parse import unquote
+
+    p = unquote((raw_path or "").strip())
+    if "#" in p:
+        p = p.split("#", 1)[0]
+    if p.lower().startswith("file:///"):
+        p = p[8:]
+        # POSIX 路径 file:///etc/hosts 保留前导斜杠; Windows file:///D:/... 去掉前导斜杠
+        if not (len(p) >= 2 and p[1] == ":"):
+            p = "/" + p
+    elif p.lower().startswith("file://"):
+        p = p[7:]
+
+    base = Path(workdir).resolve() if workdir.strip() and Path(workdir).is_dir() else Path.cwd().resolve()
+    if not p:
+        raise HTTPException(status_code=400, detail="empty file path")
+
+    cand = Path(p)
+    if cand.is_absolute():
+        target = cand.resolve()
+        if target.is_file():
+            return target, base
+        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+
+    rel_target = (base / cand).resolve()
+    if rel_target.is_file():
+        return rel_target, base
+
+    # 裸文件名（如 app.css / music.js）或短后缀路径: 在工作区内做有界浅搜（最多 4 层）
+    want_name = cand.name.lower()
+    want_parts = [x.lower() for x in cand.parts]
+    matches: list[Path] = []
+    stack: list[tuple[Path, int]] = [(base, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        try:
+            entries = list(cur.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            name_low = entry.name.lower()
+            if entry.is_dir():
+                if depth < 4 and name_low not in _FILE_SEARCH_SKIP_DIRS and not name_low.startswith("."):
+                    stack.append((entry, depth + 1))
+            elif entry.is_file() and name_low == want_name:
+                if len(want_parts) == 1:
+                    matches.append(entry)
+                else:
+                    tail = [x.lower() for x in entry.parts[-len(want_parts):]]
+                    if tail == want_parts:
+                        matches.append(entry)
+        if len(matches) >= 8:
+            break
+    if matches:
+        matches.sort(key=lambda m: (len(m.parts), str(m).lower()))
+        return matches[0].resolve(), base
+
+    raise HTTPException(status_code=404, detail=f"file not found: {p}")
+
+
+def _read_preview_file(path: str = "", workdir: str = "") -> dict:
+    """同步读取并校验预览文件内容（供 /api/file 线程池执行及单测直调）。"""
+    target, base = _resolve_preview_file(path, workdir)
+    try:
+        size = target.stat().st_size
+        with target.open("rb") as f:
+            raw = f.read(_FILE_PREVIEW_MAX_BYTES + 1)
+    except OSError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    truncated = len(raw) > _FILE_PREVIEW_MAX_BYTES
+    if truncated:
+        raw = raw[:_FILE_PREVIEW_MAX_BYTES]
+    if b"\x00" in raw[:4096]:
+        raise HTTPException(status_code=415, detail="binary file preview is not supported")
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        rel_path = target.relative_to(base).as_posix()
+    except ValueError:
+        rel_path = target.as_posix()
+    ext = target.suffix.lstrip(".").lower()
+    return {
+        "path": target.as_posix(),
+        "rel_path": rel_path,
+        "name": target.name,
+        "ext": ext,
+        "size": size,
+        "total_lines": text.count("\n") + (1 if text else 0),
+        "truncated": truncated,
+        "content": text,
+    }
+
+
+@app.get("/api/file")
+async def api_read_file(path: str = "", workdir: str = ""):
+    """只读文件预览接口（供聊天区点击文件名后在右侧分栏预览源码/文档）。"""
+    import anyio
+    return await anyio.to_thread.run_sync(_read_preview_file, path, workdir)
+
+
 @app.get("/api/sessions/search")
 async def api_search_sessions(q: str = ""):
     """会话全文搜索: 扫消息正文, 返回 {会话id: [摘录...]}。

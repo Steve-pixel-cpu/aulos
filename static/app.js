@@ -575,7 +575,319 @@ function decorateTables(root) {
     tb.replaceWith(wrap);
     wrap.appendChild(tb);
   });
+  decorateFileRefs(root);
 }
+
+/* ============================================================
+ * 文件名胶囊 & 右侧源码预览面板（参考 Antigravity 点击文件名右栏直看）
+ * - 自动识别 Markdown 中的 file:// 链接、相对路径链接以及行内代码文件引用
+ *   （如 `static/app.css`、`music.js:946`、`app.css`）
+ * - 渲染带语言微标的轻量内联胶囊（{} app.css / JS music.js / </> index.html）
+ * - 点击经 /api/file 读取并在右侧 #file-panel 语法高亮 + 行号定位高亮展示
+ * ============================================================ */
+const FILE_EXT_META = {
+  css: { tag: "{}", cls: "ext-css", lang: "css" },
+  scss: { tag: "{}", cls: "ext-css", lang: "scss" },
+  less: { tag: "{}", cls: "ext-css", lang: "less" },
+  js: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  mjs: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  cjs: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  ts: { tag: "TS", cls: "ext-ts", lang: "typescript" },
+  tsx: { tag: "TS", cls: "ext-ts", lang: "typescript" },
+  jsx: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  html: { tag: "</>", cls: "ext-html", lang: "xml" },
+  htm: { tag: "</>", cls: "ext-html", lang: "xml" },
+  xml: { tag: "</>", cls: "ext-html", lang: "xml" },
+  svg: { tag: "</>", cls: "ext-html", lang: "xml" },
+  py: { tag: "PY", cls: "ext-py", lang: "python" },
+  pyi: { tag: "PY", cls: "ext-py", lang: "python" },
+  rs: { tag: "RS", cls: "ext-rs", lang: "rust" },
+  json: { tag: "{}", cls: "ext-cfg", lang: "json" },
+  toml: { tag: "{}", cls: "ext-cfg", lang: "ini" },
+  yaml: { tag: "{}", cls: "ext-cfg", lang: "yaml" },
+  yml: { tag: "{}", cls: "ext-cfg", lang: "yaml" },
+  ini: { tag: "{}", cls: "ext-cfg", lang: "ini" },
+  cfg: { tag: "{}", cls: "ext-cfg", lang: "ini" },
+  md: { tag: "MD", cls: "ext-md", lang: "markdown" },
+  markdown: { tag: "MD", cls: "ext-md", lang: "markdown" },
+  txt: { tag: "TX", cls: "ext-md", lang: "plaintext" },
+  log: { tag: "LG", cls: "ext-md", lang: "plaintext" },
+  sh: { tag: ">_", cls: "ext-sh", lang: "bash" },
+  bash: { tag: ">_", cls: "ext-sh", lang: "bash" },
+  cmd: { tag: ">_", cls: "ext-sh", lang: "dos" },
+  bat: { tag: ">_", cls: "ext-sh", lang: "dos" },
+  ps1: { tag: ">_", cls: "ext-sh", lang: "powershell" },
+  go: { tag: "GO", cls: "ext-py", lang: "go" },
+  java: { tag: "JV", cls: "ext-rs", lang: "java" },
+  c: { tag: "C", cls: "ext-ts", lang: "c" },
+  h: { tag: "H", cls: "ext-ts", lang: "c" },
+  cpp: { tag: "C+", cls: "ext-ts", lang: "cpp" },
+  hpp: { tag: "H+", cls: "ext-ts", lang: "cpp" },
+  sql: { tag: "SQ", cls: "ext-css", lang: "sql" },
+  nsh: { tag: ">_", cls: "ext-sh", lang: "plaintext" },
+};
+
+function parseFileTarget(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  let s = raw.trim();
+  if (!s || /\s/.test(s) || s.length > 260) return null;
+  if (/^(https?|mailto|data|javascript):/i.test(s) || s.startsWith("#")) return null;
+
+  let lineStart = 0, lineEnd = 0;
+  // 提取 #L10-L20 / #L10 / :10-20 / :10 行号后缀
+  const hashM = /#L(\d+)(?:-L?(\d+))?$/i.exec(s);
+  if (hashM) {
+    lineStart = parseInt(hashM[1], 10) || 0;
+    lineEnd = parseInt(hashM[2] || hashM[1], 10) || lineStart;
+    s = s.slice(0, hashM.index);
+  } else {
+    const colM = /:(\d+)(?:-(\d+))?$/.exec(s);
+    if (colM && !(s.length === 2 && /^[a-zA-Z]:$/.test(s))) {
+      lineStart = parseInt(colM[1], 10) || 0;
+      lineEnd = parseInt(colM[2] || colM[1], 10) || lineStart;
+      s = s.slice(0, colM.index);
+    }
+  }
+
+  let cleanPath = s;
+  if (/^file:\/\//i.test(cleanPath)) {
+    try { cleanPath = decodeURIComponent(cleanPath); } catch (e) { /* 保留原串 */ }
+    cleanPath = cleanPath.replace(/^file:\/\/\//i, "");
+    if (!/^[a-zA-Z]:/.test(cleanPath) && !cleanPath.startsWith("/")) cleanPath = "/" + cleanPath;
+  }
+  const base = cleanPath.split(/[\\/]/).pop() || "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  const ext = base.slice(dot + 1).toLowerCase();
+  if (!FILE_EXT_META[ext]) return null;
+  // 过滤明显版本号/域名(如 v5.6.1 / 127.0.0.1)
+  if (/^v?\d+(\.\d+)+$/i.test(base)) return null;
+  return { path: cleanPath, name: base, ext, lineStart, lineEnd };
+}
+
+function makeFileRefBadge(ext) {
+  const m = FILE_EXT_META[ext] || { tag: "F", cls: "ext-md" };
+  const sp = document.createElement("span");
+  sp.className = "fr-badge " + m.cls;
+  sp.textContent = m.tag;
+  return sp;
+}
+
+function decorateFileRefs(root) {
+  if (!root || !root.querySelectorAll) return;
+  // 1) Markdown 链接: [app.css](file:///...#L10-L20) 或 [server.py](aulos/server.py)
+  root.querySelectorAll("a[href]:not([data-file-dec])").forEach(a => {
+    const href = a.getAttribute("href") || "";
+    const parsed = parseFileTarget(href);
+    if (!parsed) return;
+    a.setAttribute("data-file-dec", "1");
+    a.classList.add("file-ref");
+    a.dataset.filePath = parsed.path;
+    if (parsed.lineStart) a.dataset.lineStart = String(parsed.lineStart);
+    if (parsed.lineEnd) a.dataset.lineEnd = String(parsed.lineEnd);
+    const rawLabel = (a.textContent || "").trim() || parsed.name;
+    a.textContent = "";
+    a.appendChild(makeFileRefBadge(parsed.ext));
+    const nameEl = document.createElement("span");
+    nameEl.className = "fr-name";
+    nameEl.textContent = rawLabel;
+    a.appendChild(nameEl);
+    a.addEventListener("click", ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openFilePanel(parsed.path, parsed.lineStart, parsed.lineEnd);
+    });
+  });
+
+  // 2) 行内代码文件名: `static/app.css` / `music.js:946` / `app.css`
+  root.querySelectorAll(":not(pre) > code:not([data-file-dec])").forEach(code => {
+    if (code.closest("a, pre, .file-ref")) return;
+    const raw = (code.textContent || "").trim();
+    const parsed = parseFileTarget(raw);
+    if (!parsed) return;
+    code.setAttribute("data-file-dec", "1");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "file-ref";
+    btn.setAttribute("data-file-dec", "1");
+    btn.dataset.filePath = parsed.path;
+    if (parsed.lineStart) btn.dataset.lineStart = String(parsed.lineStart);
+    if (parsed.lineEnd) btn.dataset.lineEnd = String(parsed.lineEnd);
+    btn.title = parsed.path + (parsed.lineStart ? ":" + parsed.lineStart : "");
+    btn.appendChild(makeFileRefBadge(parsed.ext));
+    const nameEl = document.createElement("span");
+    nameEl.className = "fr-name";
+    nameEl.textContent = raw;
+    btn.appendChild(nameEl);
+    btn.addEventListener("click", ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openFilePanel(parsed.path, parsed.lineStart, parsed.lineEnd);
+    });
+    code.replaceWith(btn);
+  });
+}
+
+/* 将 hljs 高亮 HTML 按行安全拆分(跨行 <span class="hljs-comment"> 等在行尾闭合、下行为续开) */
+function splitHighlightedHtmlLines(html) {
+  const lines = [];
+  let cur = "";
+  const openTags = [];
+  const re = /(<\/?span\b[^>]*>|\n)/g;
+  let last = 0, m;
+  while ((m = re.exec(html)) !== null) {
+    cur += html.slice(last, m.index);
+    const tok = m[1];
+    if (tok === "\n") {
+      for (let i = openTags.length - 1; i >= 0; i--) cur += "</span>";
+      lines.push(cur);
+      cur = openTags.join("");
+    } else if (tok.startsWith("</")) {
+      openTags.pop();
+      cur += tok;
+    } else {
+      openTags.push(tok);
+      cur += tok;
+    }
+    last = m.index + tok.length;
+  }
+  cur += html.slice(last);
+  for (let i = openTags.length - 1; i >= 0; i--) cur += "</span>";
+  lines.push(cur);
+  return lines;
+}
+
+let _filePanelPath = "";
+let _filePanelSeq = 0;
+
+function closeFilePanel() {
+  const pane = $("pane");
+  if (pane) pane.classList.remove("file-open");
+}
+
+function activeSessionWorkdir() {
+  if (state.draft) return state.draftDir || "";
+  const run = curRun();
+  if (run && run.currentWorkdir) return run.currentWorkdir;
+  const s = state.sessions && state.sessions.find(x => x.id === state.sessionId);
+  return (s && s.workdir) || "";
+}
+
+async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
+  const pane = $("pane");
+  const body = $("file-body");
+  if (!pane || !body) return;
+
+  pane.classList.remove("plan-open", "sa-open");
+  pane.classList.add("file-open");
+  const seq = ++_filePanelSeq;
+
+  const fallbackName = String(filePath || "").split(/[\\/]/).pop() || filePath;
+  const dot = fallbackName.lastIndexOf(".");
+  const ext = dot > 0 ? fallbackName.slice(dot + 1).toLowerCase() : "";
+  const meta = FILE_EXT_META[ext] || { tag: "F", cls: "ext-md", lang: "plaintext" };
+
+  const badgeEl = $("file-badge");
+  if (badgeEl) {
+    badgeEl.className = "fp-badge " + meta.cls;
+    badgeEl.textContent = meta.tag;
+  }
+  $("file-name").textContent = fallbackName;
+  $("file-rel").textContent = filePath;
+  const linesEl = $("file-lines");
+  if (linesEl) {
+    if (lineStart > 0) {
+      linesEl.textContent = lineEnd > lineStart ? `L${lineStart}-${lineEnd}` : `L${lineStart}`;
+      linesEl.hidden = false;
+    } else {
+      linesEl.hidden = true;
+    }
+  }
+  body.innerHTML = '<div class="fp-state">…</div>';
+
+  try {
+    const wd = activeSessionWorkdir();
+    const qs = new URLSearchParams({ path: filePath });
+    if (wd) qs.set("workdir", wd);
+    const r = await fetch("/api/file?" + qs.toString());
+    if (seq !== _filePanelSeq) return;
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.detail || ("HTTP " + r.status));
+    }
+    const data = await r.json();
+    if (seq !== _filePanelSeq) return;
+
+    _filePanelPath = data.path || filePath;
+    const realMeta = FILE_EXT_META[data.ext] || meta;
+    if (badgeEl) {
+      badgeEl.className = "fp-badge " + realMeta.cls;
+      badgeEl.textContent = realMeta.tag;
+    }
+    $("file-name").textContent = data.name || fallbackName;
+    $("file-rel").textContent = data.rel_path || data.path || filePath;
+
+    let highlighted = escapeHtml(data.content || "");
+    if (typeof hljs !== "undefined" && data.content && data.content.length <= 200 * 1024) {
+      try {
+        const lang = realMeta.lang;
+        if (lang && lang !== "plaintext" && hljs.getLanguage(lang)) {
+          highlighted = hljs.highlight(data.content, { language: lang, ignoreIllegals: true }).value;
+        }
+      } catch (e) { /* 回退纯文本转义 */ }
+    }
+
+    const htmlLines = splitHighlightedHtmlLines(highlighted);
+    const frag = document.createDocumentFragment();
+    const table = document.createElement("div");
+    table.className = "fp-code-wrap";
+    const ls = Number(lineStart) || 0;
+    const le = Number(lineEnd) || ls;
+    let firstHl = null;
+    for (let i = 0; i < htmlLines.length; i++) {
+      const ln = i + 1;
+      const row = document.createElement("div");
+      const hit = ls > 0 && ln >= ls && ln <= le;
+      row.className = "fp-line" + (hit ? " hl" : "");
+      row.dataset.line = String(ln);
+      row.innerHTML = '<span class="fp-ln">' + ln + '</span><span class="fp-code">' + (htmlLines[i] || " ") + '</span>';
+      if (hit && !firstHl) firstHl = row;
+      table.appendChild(row);
+    }
+    if (data.truncated) {
+      const note = document.createElement("div");
+      note.className = "fp-trunc";
+      note.textContent = "… (file truncated at 512 KB)";
+      table.appendChild(note);
+    }
+    frag.appendChild(table);
+    body.innerHTML = "";
+    body.appendChild(frag);
+
+    if (firstHl && firstHl.scrollIntoView) {
+      requestAnimationFrame(() => firstHl.scrollIntoView({ block: "center", behavior: "auto" }));
+    } else {
+      body.scrollTop = 0;
+    }
+  } catch (e) {
+    if (seq !== _filePanelSeq) return;
+    body.innerHTML = '<div class="fp-state fp-err"></div>';
+    body.querySelector(".fp-err").textContent = e && e.message ? e.message : String(e);
+  }
+}
+
+if ($("file-close")) $("file-close").onclick = closeFilePanel;
+if ($("file-copy-path")) {
+  $("file-copy-path").onclick = async () => {
+    if (!_filePanelPath) return;
+    const ok = await copyText(_filePanelPath);
+    toast(ok ? t("app.018") : t("app.019"));
+  };
+}
+window.openFilePanel = openFilePanel;
+window.closeFilePanel = closeFilePanel;
+window.decorateFileRefs = decorateFileRefs;
+window.parseFileTarget = parseFileTarget;
 
 
 /* ============================================================

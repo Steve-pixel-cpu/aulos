@@ -1,0 +1,96 @@
+// tests/web/explore-and-file-panel.test.js — 探索过程自动折叠 & 文件名胶囊右侧预览
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { loadApp } = require("./helpers");
+
+test("探索过程自动折叠: 最终答复前的工具组、思考行与过渡说明收口为单行 .explore-group", () => {
+  const { window } = loadApp();
+  const col = window.colOf("s-exp-1");
+  col.classList.add("on");
+
+  window.addUserBubble("帮我改音量条", null, col);
+
+  const think = window.document.createElement("div");
+  think.className = "think-row";
+  think.textContent = "思考 · 3秒";
+  col.appendChild(think);
+
+  window.addAssistantBubble("<p>我先看一下 music.js</p>", "我先看一下 music.js", col);
+
+  const tg = window.document.createElement("div");
+  tg.className = "tool-group";
+  tg._ms = 12400;
+  tg.innerHTML = '<div class="tg-body"><div class="tool-row" data-tool="read_file" data-state="ok"></div><div class="tool-row" data-tool="edit_file" data-state="ok"></div></div>';
+  col.appendChild(tg);
+
+  window.addAssistantBubble("<p>已完成音量条进度填充。</p>", "已完成音量条进度填充。", col);
+
+  window.collapseFinishedToolGroups(col);
+
+  const exp = col.querySelector(".explore-group");
+  assert.ok(exp, "生成 .explore-group 折叠容器");
+  assert.equal(exp.classList.contains("collapsed"), true, "默认折叠");
+  assert.match(exp.querySelector(".eg-label").textContent, /查阅 1 个文件 · 修改 1 处文件 · 12s/, "按工具类型生成自然分隔的摘要文案");
+  assert.equal(exp.querySelectorAll(".eg-body > *").length, 3, "思考行 + 过渡说明 + 工具组均收进 .eg-body");
+
+  // 最终答复留在外层且不带 .cont(保留完整头像)
+  const topAsst = col.querySelectorAll(":scope > .msg.assistant");
+  assert.equal(topAsst.length, 1, "外层只保留最终一条助手答复");
+  assert.equal(topAsst[0].classList.contains("cont"), false, "最终答复保留头像");
+
+  // 点击头部展开/收起
+  exp.querySelector(".eg-head").click();
+  assert.equal(exp.classList.contains("collapsed"), false, "点击展开探索轨迹");
+});
+
+test("文件名胶囊渲染与右侧 #file-panel 预览定位行号", async () => {
+  const { window } = loadApp();
+  const calls = [];
+  const origFetch = window.fetch;
+  window.fetch = async (url, opt) => {
+    calls.push(String(url));
+    if (String(url).startsWith("/api/file")) {
+      return {
+        ok: true,
+        json: async () => ({
+          path: "D:/repo/static/app.css",
+          rel_path: "static/app.css",
+          name: "app.css",
+          ext: "css",
+          total_lines: 3,
+          truncated: false,
+          content: "body {\n  color: red;\n}\n",
+        }),
+      };
+    }
+    return origFetch(url, opt);
+  };
+
+  const col = window.colOf("s-fp-1");
+  window.addAssistantBubble(
+    '<p>已修改 <a href="file:///D:/repo/static/app.css#L2-L3">app.css</a>、<code>music.js:12</code>，版本号 <code>v5.6.1</code> 不应误判。</p>',
+    "已修改",
+    col,
+  );
+
+  const refs = col.querySelectorAll(".file-ref");
+  assert.equal(refs.length, 2, "识别链接与行内代码两处文件引用, 排除 v5.6.1");
+  assert.equal(refs[0].querySelector(".fr-badge").textContent, "{}", "CSS 徽标为 {}");
+  assert.equal(refs[1].querySelector(".fr-badge").textContent, "JS", "JS 徽标为 JS");
+
+  // 点击第一枚文件胶囊 -> 打开右侧 #file-panel 并高亮 L2-L3
+  refs[0].click();
+  await new Promise(r => setTimeout(r, 30));
+
+  const pane = window.document.getElementById("pane");
+  assert.equal(pane.classList.contains("file-open"), true, "右侧文件面板已打开");
+  assert.ok(calls.some(u => u.startsWith("/api/file?")), "调用了 /api/file 接口");
+  assert.equal(window.document.getElementById("file-name").textContent, "app.css");
+  assert.equal(window.document.getElementById("file-lines").textContent, "L2-3");
+  const hlLines = [...window.document.querySelectorAll("#file-body .fp-line.hl")].map(el => el.dataset.line);
+  assert.deepEqual(hlLines, ["2", "3"], "高亮目标行号区间 L2-L3");
+
+  // 点关闭钮收起
+  window.document.getElementById("file-close").click();
+  assert.equal(pane.classList.contains("file-open"), false, "点击关闭收起面板");
+});

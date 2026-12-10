@@ -496,7 +496,8 @@ function groupForNewToolRow(col) {
   return g;
 }
 
-/* 轮次收口/历史回放后调用: 全部结束的分组回到默认折叠态（运行中的分组不动） */
+/* 轮次收口/历史回放后调用: 全部结束的分组回到默认折叠态（运行中的分组不动），
+ * 并将本轮最终答复之前的不重要探索过程（工具组/思考行/中间过渡说明）收敛为一行 Antigravity 风格摘要 */
 function collapseFinishedToolGroups(col) {
   if (!col) return;
   col.querySelectorAll(".tool-group").forEach(g => {
@@ -504,6 +505,136 @@ function collapseFinishedToolGroups(col) {
     if (g.querySelector('.tool-row[data-state="run"]')) return;
     g.classList.add("collapsed");
   });
+  foldTurnExplorations(col);
+}
+
+/* Antigravity 风格探索过程折叠:
+ * 对主消息列(.msg-col)内每个已结束轮次, 把最终结论气泡(.msg.assistant)之前的
+ * 连续探索过程(工具分组 .tool-group / 思考行 .think-row / 过渡性助手说明 .msg.assistant)
+ * 折叠为单行「已探索 N 步 · 耗时 ›」, 点开可回看完整轨迹;
+ * 计划卡(.plan-card)、错误提示(.note.err)与运行中的分组始终保留在外不隐藏。 */
+function foldTurnExplorations(col) {
+  if (!col || !col.classList || !col.classList.contains("msg-col")) return;
+  const children = Array.from(col.children);
+  if (!children.length) return;
+
+  // 按 .msg.user 切分轮次段
+  const segments = [];
+  let cur = [];
+  for (const el of children) {
+    if (el.classList.contains("msg") && el.classList.contains("user")) {
+      if (cur.length) segments.push(cur);
+      cur = [];
+    } else {
+      cur.push(el);
+    }
+  }
+  if (cur.length) segments.push(cur);
+
+  const isEn = document.documentElement.dataset.lang === "en";
+  for (const seg of segments) {
+    if (seg.some(el => el.querySelector && el.querySelector('.tool-row[data-state="run"]'))) continue;
+    // 找本轮最后一个助手正文气泡作为对外结论
+    let finalIdx = -1;
+    for (let i = seg.length - 1; i >= 0; i--) {
+      const el = seg[i];
+      if (el.classList.contains("msg") && el.classList.contains("assistant")) {
+        finalIdx = i;
+        break;
+      }
+    }
+    if (finalIdx <= 0) continue;
+
+    // 收集最终答复之前的探索节点(跳过已折叠组/计划卡/错误横幅/忙碌转圈)
+    const foldable = [];
+    for (let i = 0; i < finalIdx; i++) {
+      const el = seg[i];
+      if (el.id === "thinking" || el.classList.contains("explore-group")) continue;
+      if (el.classList.contains("plan-card") || el.classList.contains("perm-row")) continue;
+      if (el.classList.contains("note") && el.classList.contains("err")) continue;
+      if (
+        el.classList.contains("tool-group") ||
+        el.classList.contains("think-row") ||
+        el.classList.contains("think-live-wrap") ||
+        (el.classList.contains("msg") && el.classList.contains("assistant"))
+      ) {
+        foldable.push(el);
+      }
+    }
+    if (!foldable.length) continue;
+
+    const toolGroups = foldable.filter(el => el.classList.contains("tool-group"));
+    const midMsgs = foldable.filter(el => el.classList.contains("msg") && el.classList.contains("assistant"));
+    // 只有含工具调用或存在多步探索节点时才整体折叠(单次简短思考保持轻巧展示)
+    if (toolGroups.length === 0 && midMsgs.length === 0 && foldable.length < 2) continue;
+
+    let toolCount = 0;
+    let totalMs = 0;
+    const stats = { read: 0, edit: 0, run: 0, agent: 0, other: 0 };
+    for (const tg of toolGroups) {
+      tg.querySelectorAll(".tool-row").forEach(row => {
+        toolCount++;
+        const tn = (row.dataset.tool || "").toLowerCase();
+        if (tn === "agent_tool" || row.classList.contains("sa-card")) stats.agent++;
+        else if (/^(read_file|list_dir|glob|grep|search|find|web_search|web_fetch|browser_snapshot|browser_console)/.test(tn)) stats.read++;
+        else if (/^(edit_file|write_file|delete_file|create_file|patch)/.test(tn)) stats.edit++;
+        else if (/^(bash|powershell|run_command|shell|terminal)/.test(tn)) stats.run++;
+        else stats.other++;
+      });
+      if (typeof tg._ms === "number" && tg._ms > 0) totalMs += tg._ms;
+    }
+
+    const label = formatExploreSummary(stats, toolCount, foldable.length, totalMs, isEn);
+
+    const wrap = document.createElement("div");
+    wrap.className = "explore-group collapsed";
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "eg-head";
+    head.innerHTML =
+      '<span class="eg-label"></span>' +
+      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+    head.querySelector(".eg-label").textContent = label;
+    head.onclick = () => wrap.classList.toggle("collapsed");
+
+    const body = document.createElement("div");
+    body.className = "eg-body";
+    wrap.append(head, body);
+
+    const anchor = foldable[0];
+    col.insertBefore(wrap, anchor);
+    for (const el of foldable) body.appendChild(el);
+
+    // 最终结论气泡保留完整头像展示
+    seg[finalIdx].classList.remove("cont");
+  }
+}
+
+/* 按本轮实际执行的工具组合生成自然简洁的折叠摘要文案(不用生硬的"并"或"&") */
+function formatExploreSummary(stats, toolCount, nodeCount, totalMs, isEn) {
+  const dur = totalMs >= 1000 ? " · " + fmtToolDur(totalMs) : "";
+  const parts = [];
+  if (isEn) {
+    if (stats.agent) parts.push(`delegated ${stats.agent} agent${stats.agent > 1 ? "s" : ""}`);
+    if (stats.read) parts.push(stats.read === 1 ? "read 1 file" : `read ${stats.read} files`);
+    if (stats.edit) parts.push(stats.edit === 1 ? "edited 1 file" : `edited ${stats.edit} files`);
+    if (stats.run) parts.push(stats.run === 1 ? "ran 1 command" : `ran ${stats.run} commands`);
+    if (stats.other) parts.push(`${stats.other} tool${stats.other > 1 ? "s" : ""}`);
+    if (parts.length) {
+      const joined = parts.join(", ");
+      return joined.charAt(0).toUpperCase() + joined.slice(1) + dur;
+    }
+    return (toolCount > 0 ? `Worked ${toolCount} step${toolCount > 1 ? "s" : ""}` : `Thought process · ${nodeCount} steps`) + dur;
+  }
+
+  if (stats.agent) parts.push(`调度 ${stats.agent} 个子代理`);
+  if (stats.read) parts.push(stats.read === 1 ? "查阅 1 个文件" : `查阅 ${stats.read} 处`);
+  if (stats.edit) parts.push(stats.edit === 1 ? "修改 1 处文件" : `修改 ${stats.edit} 处`);
+  if (stats.run) parts.push(stats.run === 1 ? "执行 1 条命令" : `执行 ${stats.run} 条命令`);
+  if (stats.other) parts.push(parts.length ? `${stats.other} 项操作` : `执行 ${stats.other} 项操作`);
+
+  if (parts.length) return parts.join(" · ") + dur;
+  return (toolCount > 0 ? `已探索 ${toolCount} 步` : `推演梳理 · ${nodeCount} 步`) + dur;
 }
 
 function describeInput(raw, name) {  // 卡片标题一行摘要: JSON 先取 command/path 等关键字段，失败展示原文
@@ -1112,7 +1243,7 @@ function openSaPanel(agentId, cardRef) {
   _saOpenCard = card;
   const pane = $("pane");
   pane.classList.add("sa-open");
-  pane.classList.remove("plan-open");   // 侧栏互斥: 打开子代理面板则收起计划面板
+  pane.classList.remove("plan-open", "file-open");   // 侧栏互斥: 打开子代理面板则收起计划/文件面板
   saPlaceCol(card, true);
   card.classList.add("sa-open-in-panel");
   // 历史会话的流内容已由 replaySubagentStreams 重建(_saStream 存在),
@@ -1708,6 +1839,7 @@ function showPlanInPanel(reqId, sid, planText) {
   actions.appendChild(buildPermChoices(reqId, sid, t("ws_handlers.072"), t("ws_handlers.073")));
   const s = state.sessions.find(x => x.id === sid);
   $("plan-title").textContent = t("ws_handlers.074") + (s ? " · " + displayTitle(s) : "");
+  pane.classList.remove("file-open");
   pane.classList.add("plan-open");
 }
 
@@ -1770,6 +1902,7 @@ function openPlanInPanel(planText, titleSuffix) {
   delete $("plan-actions").dataset.reqId;
   delete $("plan-actions").dataset.reqSession;
   $("plan-title").textContent = t("ws_handlers.074") + (titleSuffix ? " · " + titleSuffix : "");
+  pane.classList.remove("file-open");
   pane.classList.add("plan-open");
 }
 
@@ -1849,6 +1982,7 @@ async function showPlanHistory() {
   delete $("plan-actions").dataset.reqId;
   delete $("plan-actions").dataset.reqSession;
   $("plan-title").textContent = t("ws_handlers.074") + " · " + t("index.t021b");
+  $("pane").classList.remove("file-open");
   $("pane").classList.add("plan-open");
 }
 
@@ -2054,8 +2188,8 @@ function endTurnUiReset() {
     settlePendingPermsOnTurnEnd(run, state.sessionId);
     // 轮次结束还有工具行停在"运行中"（被打断/异常, 结果永远来不了）: 收口
     sweepPendingToolCards(run);
-    collapseFinishedToolGroups(colOf(state.sessionId));   // 已结束的分组随轮次收口回到默认折叠
     if (run.curThinking) onThinkingEnd({}, state.sessionId);   // 思考行兜底收口（客户端计时）
+    collapseFinishedToolGroups(colOf(state.sessionId));   // 已结束的分组与探索过程随轮次收口回到默认折叠
   }
   syncThinkingIndicator();
   setBusyUi(false);

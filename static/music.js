@@ -943,9 +943,16 @@
     savePref();
     toastFn({ order: t("music.086"), one: t("music.087"), shuffle: t("music.088") }[mstate.mode]);
   };
-  $("music-vol").value = pref.vol ?? 70;
-  $("music-vol").oninput = (ev) => {
+  const volEl = $("music-vol");
+  const syncVolTrack = (v) => {
+    const pct = Math.max(0, Math.min(100, Number(v) || 0));
+    volEl.style.setProperty("--vol", pct + "%");
+  };
+  volEl.value = pref.vol ?? 70;
+  syncVolTrack(volEl.value);
+  volEl.oninput = (ev) => {
     getAudio().volume = ev.target.value / 100;
+    syncVolTrack(ev.target.value);
     savePref();
   };
   $$("#music-panel .mp-tabs > button[data-tab]").forEach(b => {
