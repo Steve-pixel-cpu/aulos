@@ -935,8 +935,10 @@ function openDiffPanel(diffText, meta) {
       body.innerHTML = "";
       body.appendChild(wrap);
       const first = wrap.querySelector(".fp-line.add, .fp-line.del");
-      if (first && first.scrollIntoView) {
-        requestAnimationFrame(() => first.scrollIntoView({ block: "center", behavior: "auto" }));
+      if (first) {
+        // 手动滚容器: scrollIntoView 会沿祖先链把 #messages 也滚进视野,
+        // 刻度(minimap)随之跳变(用户反馈「点预览后左侧刻度跳到上面」)
+        body.scrollTop = Math.max(0, first.offsetTop - body.clientHeight / 2);
       }
     } catch (e) {
       renderPureDiff();
@@ -1047,8 +1049,9 @@ async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
     body.innerHTML = "";
     body.appendChild(frag);
 
-    if (firstHl && firstHl.scrollIntoView) {
-      requestAnimationFrame(() => firstHl.scrollIntoView({ block: "center", behavior: "auto" }));
+    if (firstHl) {
+      // 手动滚容器(scrollIntoView 会连带滚 #messages, minimap 刻度跳变)
+      body.scrollTop = Math.max(0, firstHl.offsetTop - body.clientHeight / 2);
     } else {
       body.scrollTop = 0;
     }
