@@ -969,7 +969,7 @@
   /* 思考行: 实时「思考中…」→ 收口为「思考 · 持续了X秒」 */
   .think-row {
     display: flex; align-items: center; gap: 7px;
-    margin: 2px 0 calc(12px * var(--density)) 38px; padding: calc(5px * var(--density)) 11px;
+    margin: 2px 0 calc(12px * var(--density)) 18px; padding: calc(5px * var(--density)) 11px;
     width: fit-content; max-width: 92%;
     font-size: calc(12.5px * var(--fs-ui)); color: var(--text-3);
     background: var(--surface-2); border: 1px solid var(--border);
@@ -995,7 +995,7 @@
    * 新字右缘入场、旧字向左流走。 */
   .think-live-wrap {
     display: flex; align-items: center; gap: 10px;
-    margin: 2px 0 calc(12px * var(--density)) 38px;
+    margin: 2px 0 calc(12px * var(--density)) 18px;
     animation: msg-in .22s ease;
   }
   .think-live-wrap .think-row { margin: 0; }
@@ -1010,14 +1010,14 @@
   /* 工具调用行: 一行式灰色条目（与 CLI 观感一致），纯展示、无展开 */
   .tool-row {
     display: flex; align-items: center; gap: 7px;
-    margin: 2px 0 calc(10px * var(--density)) 38px; padding: calc(4px * var(--density)) 9px;
+    margin: 2px 0 calc(10px * var(--density)) 18px; padding: calc(4px * var(--density)) 9px;
     font-size: calc(12.5px * var(--fs-ui)); color: var(--text-3);
     animation: msg-in .22s ease;
   }
   /* 工具分组: 连续工具调用收进一处, 左竖轨示意"过程记录", 头部可折叠。
    * 运行中保持展开（头部脉冲"运行中…"）, 轮次结束由 JS 收起为大分组。 */
   .tool-group {
-    margin: 2px 0 calc(10px * var(--density)) 38px;
+    margin: 2px 0 calc(10px * var(--density)) 9px;
     animation: msg-in .22s ease;
   }
   .tool-group .tg-head {
