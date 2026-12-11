@@ -783,8 +783,10 @@ function closeFilePanel() {
 }
 
 /* ---------- diff 侧栏视图: 点 diff 卡头部在 #file-panel 里看完整变更 ----------
- * 复用文件面板的开合/拖宽/关闭, 只是 body 换成 diff 行(行号+±着色)。
- * 与 openFilePanel 共享 _filePanelSeq 竞态防护。 */
+ * 复用文件面板的开合/拖宽/关闭。
+ * 20261211: 显示文件全文——通过 /api/file 拉取整个文件渲染全部行,
+ * 变更行叠 ± 着色、删除行以删除样式插在新文件对应位置之前;
+ * 拉不到全文(文件已删/超 512KB/无 workdir)时回落纯 diff 渲染。 */
 function openDiffPanel(diffText, meta) {
   const pane = $("pane");
   const body = $("file-body");
@@ -817,15 +819,15 @@ function openDiffPanel(diffText, meta) {
     linesEl.textContent = "+" + add + " -" + del;
     linesEl.hidden = false;
   }
-  // 复制路径钮在 diff 视图无路径可复制: 藏掉(打开文件视图时会复位)
+  _filePanelPath = dispPath;
   const copyBtn = $("file-copy-path");
-  if (copyBtn) copyBtn.hidden = true;
+  if (copyBtn) copyBtn.hidden = false;
 
-  body.innerHTML = "";
-  const wrap = document.createElement("div");
-  wrap.className = "fp-code-wrap fp-diff";
-  // unified diff: 解析 @@ -a,b +c,d 得双侧行号基点, ± 行分别走 old/new 计数
-  let oldLn = 0, newLn = 0;
+  body.innerHTML = '<div class="fp-state">…</div>';
+
+  // 解析 diff: 每个 hunk 记录 新文件行号→角色, 删除行挂在其新位置之前
+  const hunks = [];
+  let cur = null, oldLn = 0, newLn = 0;
   for (const l of lines) {
     if (l.startsWith("---") || l.startsWith("+++")) continue;
     if (l.startsWith("@@")) {
@@ -833,26 +835,97 @@ function openDiffPanel(diffText, meta) {
       oldLn = m ? parseInt(m[1], 10) - 1 : 0;
       const m2 = l.match(/\+(\d+)/);
       newLn = m2 ? parseInt(m2[1], 10) - 1 : 0;
-      const h = document.createElement("div");
-      h.className = "fp-line fp-hunk";
-      h.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
-      h.querySelector(".fp-code").textContent = l;
-      wrap.appendChild(h);
+      cur = { newStart: newLn + 1, marks: new Map(), delLines: [] };
+      hunks.push(cur);
       continue;
     }
-    const kind = l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "ctx";
-    if (kind !== "del") newLn++;
-    if (kind !== "add") oldLn++;
-    const row = document.createElement("div");
-    row.className = "fp-line " + kind;
-    const lnTxt = kind === "del" ? String(oldLn) : String(newLn);
-    row.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
-    row.querySelector(".fp-ln").textContent = lnTxt;
-    row.querySelector(".fp-code").textContent = l.length ? l : " ";
-    wrap.appendChild(row);
+    if (!cur) continue;
+    if (l.startsWith("+")) { cur.marks.set(newLn + 1, "add"); newLn++; }
+    else if (l.startsWith("-")) { cur.delLines.push(l.slice(1)); oldLn++; }
+    else { newLn++; oldLn++; }
   }
-  body.appendChild(wrap);
-  body.scrollTop = 0;
+
+  const renderPureDiff = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "fp-code-wrap fp-diff";
+    let o = 0, n = 0;
+    for (const l of lines) {
+      if (l.startsWith("---") || l.startsWith("+++")) continue;
+      if (l.startsWith("@@")) {
+        const m = l.match(/-(\d+)/);
+        o = m ? parseInt(m[1], 10) - 1 : 0;
+        const m2 = l.match(/\+(\d+)/);
+        n = m2 ? parseInt(m2[1], 10) - 1 : 0;
+        const h = document.createElement("div");
+        h.className = "fp-line fp-hunk";
+        h.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
+        h.querySelector(".fp-code").textContent = l;
+        wrap.appendChild(h);
+        continue;
+      }
+      const kind = l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "ctx";
+      if (kind !== "del") n++;
+      if (kind !== "add") o++;
+      const row = document.createElement("div");
+      row.className = "fp-line " + kind;
+      row.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
+      row.querySelector(".fp-ln").textContent = kind === "del" ? String(o) : String(n);
+      row.querySelector(".fp-code").textContent = l.length ? l : " ";
+      wrap.appendChild(row);
+    }
+    body.innerHTML = "";
+    body.appendChild(wrap);
+    body.scrollTop = 0;
+  };
+
+  (async () => {
+    try {
+      const wd = activeSessionWorkdir();
+      if (!wd || !dispPath) throw new Error("no workdir");
+      const qs = new URLSearchParams({ path: dispPath, workdir: wd });
+      const r = await fetch("/api/file?" + qs.toString());
+      if (!r.ok) throw new Error("no full text");
+      const data = await r.json();
+      if (data.truncated) throw new Error("too large");
+
+      const fileLines = (data.content || "").split("\n");
+      const delAt = new Map();   // 新文件行号 -> 该行位之前的删除行文本数组
+      for (const h of hunks) {
+        if (h.delLines.length) delAt.set(h.newStart, h.delLines.slice());
+      }
+      const wrap = document.createElement("div");
+      wrap.className = "fp-code-wrap fp-diff fp-full";
+      for (let i = 0; i < fileLines.length; i++) {
+        const ln = i + 1;
+        let role = "ctx";
+        for (const h of hunks) if (h.marks.has(ln)) { role = h.marks.get(ln); break; }
+        const dels = delAt.get(ln);
+        if (dels) {
+          for (const dt of dels) {
+            const dr = document.createElement("div");
+            dr.className = "fp-line del";
+            dr.innerHTML = '<span class="fp-ln">·</span><span class="fp-code"></span>';
+            dr.querySelector(".fp-code").textContent = dt;
+            wrap.appendChild(dr);
+          }
+          delAt.delete(ln);
+        }
+        const row = document.createElement("div");
+        row.className = "fp-line " + role;
+        row.innerHTML = '<span class="fp-ln">' + ln + '</span><span class="fp-code"></span>';
+        row.querySelector(".fp-code").textContent = fileLines[i].length ? fileLines[i] : " ";
+        wrap.appendChild(row);
+      }
+      body.innerHTML = "";
+      body.appendChild(wrap);
+      const first = wrap.querySelector(".fp-line.add, .fp-line.del");
+      if (first && first.scrollIntoView) {
+        requestAnimationFrame(() => first.scrollIntoView({ block: "center", behavior: "auto" }));
+      }
+    } catch (e) {
+      renderPureDiff();
+    }
+  })();
 }
 window.openDiffPanel = openDiffPanel;
 
