@@ -2412,7 +2412,13 @@ _FILE_SEARCH_SKIP_DIRS = frozenset({
 
 
 def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]:
-    """解析前端点击的文件路径（支持 file:///、绝对路径、相对路径及工作区内裸文件名查找）。"""
+    """解析前端点击的文件路径（支持 file:///、绝对路径、相对路径及工作区内裸文件名查找）。
+
+    20261210 权限收敛: 只允许读取当前会话 workdir 树内的文件。workdir
+    未设置/无效 → 一律 400 拒绝（不再退化到 Path.cwd() 搜全仓库——那会
+    让任何会话读到 aulos 安装目录源码）。workdir 树外的绝对路径同样拒绝。
+    前端在渲染阶段已做同口径校验（树外的文件名不渲染成链接）, 这里是
+    服务端兜底。"""
     from urllib.parse import unquote
 
     p = unquote((raw_path or "").strip())
@@ -2426,22 +2432,26 @@ def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]
     elif p.lower().startswith("file://"):
         p = p[7:]
 
-    base = Path(workdir).resolve() if workdir.strip() and Path(workdir).is_dir() else Path.cwd().resolve()
     if not p:
         raise HTTPException(status_code=400, detail="empty file path")
+    if not workdir.strip() or not Path(workdir).is_dir():
+        # 会话没有可用 workdir: 无法界定可读范围, 直接拒绝（不退化到 cwd）
+        raise HTTPException(status_code=400, detail="session has no workdir")
 
+    base = Path(workdir).resolve()
     cand = Path(p)
     if cand.is_absolute():
         target = cand.resolve()
-        if target.is_file():
-            return target, base
-        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    else:
+        target = (base / cand).resolve()
+    # 树内校验: resolve 后必须是 base 的后代（或 base 本身的文件）。
+    # is_relative_to 需 Python 3.9+; 项目基线 3.11, 直接用。
+    if not (target == base or target.is_relative_to(base)):
+        raise HTTPException(status_code=403, detail="file outside session workdir")
+    if target.is_file():
+        return target, base
 
-    rel_target = (base / cand).resolve()
-    if rel_target.is_file():
-        return rel_target, base
-
-    # 裸文件名（如 app.css / music.js）或短后缀路径: 在工作区内做有界浅搜（最多 4 层）
+    # 树内但不存在 → 裸文件名（如 app.css）或短后缀路径做有界浅搜（最多 4 层）
     want_name = cand.name.lower()
     want_parts = [x.lower() for x in cand.parts]
     matches: list[Path] = []

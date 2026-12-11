@@ -44,7 +44,13 @@ test("探索过程自动折叠: 最终答复前的工具组、思考行与过渡
 });
 
 test("文件名胶囊渲染与右侧 #file-panel 预览定位行号", async () => {
-  const { window } = loadApp();
+  // 注入 __api: state 是 eval 词法环境的顶层 const, 不挂 window;
+  // 经 extra 代码暴露 getter 才能设置 state.sessionId(20261210 权限收敛测试需要)
+  const { window } = loadApp('window.__api = { get state() { return state; } };');
+  // 会话绑定 workdir: fileRefInWorkdir 需要它做树内判定(20261210 权限收敛)
+  const run = window.runOf("s-fp-1");
+  run.currentWorkdir = "D:/repo";
+  window.__api.state.sessionId = "s-fp-1";
   const calls = [];
   const origFetch = window.fetch;
   window.fetch = async (url, opt) => {
@@ -68,13 +74,13 @@ test("文件名胶囊渲染与右侧 #file-panel 预览定位行号", async () =
 
   const col = window.colOf("s-fp-1");
   window.addAssistantBubble(
-    '<p>已修改 <a href="file:///D:/repo/static/app.css#L2-L3">app.css</a>、<code>music.js:12</code>，版本号 <code>v5.6.1</code> 不应误判。</p>',
+    '<p>已修改 <a href="file:///D:/repo/static/app.css#L2-L3">app.css</a>、<code>music.js:12</code>，版本号 <code>v5.6.1</code> 不应误判。外部文件 <a href="file:///E:/elsewhere/x.py">x.py</a> 不该成胶囊。</p>',
     "已修改",
     col,
   );
 
   const refs = col.querySelectorAll(".file-ref");
-  assert.equal(refs.length, 2, "识别链接与行内代码两处文件引用, 排除 v5.6.1");
+  assert.equal(refs.length, 2, "树内两处(链接+行内代码)成胶囊; 树外 x.py 与 v5.6.1 不该");
   assert.equal(refs[0].querySelector(".fr-badge").textContent, "{}", "CSS 徽标为 {}");
   assert.equal(refs[1].querySelector(".fr-badge").textContent, "JS", "JS 徽标为 JS");
 
