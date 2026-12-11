@@ -890,7 +890,22 @@ function openDiffPanel(diffText, meta) {
       const data = await r.json();
       if (data.truncated) throw new Error("too large");
 
-      const fileLines = (data.content || "").split("\n");
+      const content = data.content || "";
+      const ext2 = (fName.lastIndexOf(".") > 0 ? fName.slice(fName.lastIndexOf(".") + 1) : "").toLowerCase();
+      const langMeta = FILE_EXT_META[ext2];
+      // 代码高亮: 与文件预览同管线(hljs 整段高亮→按行拆分, 跨行 token 开闭补齐)
+      let highlighted = escapeHtml(content);
+      if (typeof hljs !== "undefined" && content.length <= 200 * 1024) {
+        try {
+          const lang = langMeta && langMeta.lang;
+          if (lang && lang !== "plaintext" && hljs.getLanguage(lang)) {
+            highlighted = hljs.highlight(content, { language: lang, ignoreIllegals: true }).value;
+          }
+        } catch (e) { /* 回退纯文本转义 */ }
+      }
+      const htmlLines = splitHighlightedHtmlLines(highlighted);
+
+      const fileLines = content.split("\n");
       const delAt = new Map();   // 新文件行号 -> 该行位之前的删除行文本数组
       for (const h of hunks) {
         if (h.delLines.length) delAt.set(h.newStart, h.delLines.slice());
@@ -914,8 +929,7 @@ function openDiffPanel(diffText, meta) {
         }
         const row = document.createElement("div");
         row.className = "fp-line " + role;
-        row.innerHTML = '<span class="fp-ln">' + ln + '</span><span class="fp-code"></span>';
-        row.querySelector(".fp-code").textContent = fileLines[i].length ? fileLines[i] : " ";
+        row.innerHTML = '<span class="fp-ln">' + ln + '</span><span class="fp-code">' + (htmlLines[i] || " ") + '</span>';
         wrap.appendChild(row);
       }
       body.innerHTML = "";

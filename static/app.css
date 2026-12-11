@@ -5168,11 +5168,12 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     font-weight: 600;
   }
   /* diff 视图(#file-panel 里的变更视图): ±行整行着色 + 行号同色;
-   * hunk 定位行(@@)退为居中小字——它是元信息不是代码 */
+   * hunk 定位行(@@)退为居中小字——它是元信息不是代码。
+   * 20261211: 全文视图接入 hljs 高亮——token 自带颜色优先,
+   * 强制 .fp-code 的红/绿会盖掉语法色, 故 ±行只保留行底色与左条,
+   * 代码文字色让位给 span.hljs-*（特异性: 用 :not 抵一层） */
   .fp-diff .fp-line.add { background: var(--ok-soft); box-shadow: inset 2px 0 0 var(--ok); }
   .fp-diff .fp-line.del { background: var(--err-soft); box-shadow: inset 2px 0 0 var(--err); }
-  .fp-diff .fp-line.add .fp-code { color: color-mix(in srgb, var(--ok) 78%, var(--text)); }
-  .fp-diff .fp-line.del .fp-code { color: color-mix(in srgb, var(--err) 78%, var(--text)); }
   .fp-diff .fp-line.add .fp-ln { color: var(--ok); opacity: .9; }
   .fp-diff .fp-line.del .fp-ln { color: var(--err); opacity: .9; }
   .fp-diff .fp-line.fp-hunk {
