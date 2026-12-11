@@ -1131,11 +1131,10 @@
   .to-term .to-pre { color: var(--text-2); }
   .tool-row.is-err .to-term .tt-out,
   .tool-row.is-err .to-term .to-pre { color: color-mix(in srgb, var(--err) 80%, var(--text-2)); }
-  /* 可展开的工具行: 点行即开合; 展开态用中性左竖条标示（不抢主题色） */
+  /* 可展开的工具行: 点行即开合（展开态不再画左竖条——20261211 用户反馈去线） */
   .tool-row.expandable { cursor: pointer; }
   .tool-row.expandable:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
   .tool-row.open {
-    border-left: 2px solid var(--border-strong);
     padding-left: 7px;
     border-radius: var(--r-sm) 0 0 var(--r-sm);
   }
