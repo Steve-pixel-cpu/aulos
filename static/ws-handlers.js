@@ -695,13 +695,13 @@ function addToolCard({ id, name, input, result }, col) {
   return row;
 }
 
-/* ---------- diff 展示: write_file 结果卡的统一 diff 面板 ----------
+/* ---------- diff 展示: write_file/edit_file 的变更信息融进工具行 ----------
  * 服务端在 tool_result 事件/历史回放里带 result_meta.diff（unified diff）。
- * 20261210 重构: 原样渲染的 ---/+++/@@ 头是噪音(用户反馈"看不懂的符号")。
- * 20261210 二次收敛: 卡片合并进工具行——不再是独立面板/无展开形态,
- * 整行就是一个入口, 点击在右侧栏打开完整 diff 视图(openDiffPanel)。 */
+ * 20261210 三次收敛: 变更信息直接融进工具行自身——文件名替换描述、
+ * 增删统计放行尾, 不再有第二行条目; 点行开右栏 diff 视图。 */
 function renderDiffPanel(row, diffText, meta) {
-  if (!diffText || row.querySelector(".td-wrap")) return;
+  if (!diffText || row.dataset.diffDone) return;
+  row.dataset.diffDone = "1";
   const lines = diffText.split(String.fromCharCode(10));
   // 统计增删行数 + 提取文件路径（---/+++ 头行自身不渲染）
   let add = 0, del = 0, newPath = "";
@@ -712,24 +712,24 @@ function renderDiffPanel(row, diffText, meta) {
   }
   // 展示名: 去 git 风格 b/ 前缀, 只留文件名(完整路径进 title 悬停可见)
   const dispPath = newPath.replace(/^[ab]\//, "");
-  const fName = dispPath.split(/[\\/]/).pop() || (meta && meta.created ? t("ws_handlers.029") : t("ws_handlers.030"));
-  const wrap = document.createElement("div");
-  wrap.className = "td-wrap diff-entry";
-  const head = document.createElement("button");
-  head.type = "button";
-  head.className = "td-head";
-  head.title = (dispPath || "") + " — 点击在右侧查看变更";
-  head.innerHTML =
-    '<span class="td-file"></span>' +
-    '<span class="td-add">+' + add + '</span><span class="td-del">-' + del + '</span>' +
-    '<span class="td-open">›</span>';
-  head.querySelector(".td-file").textContent = fName;
-  head.onclick = () => {
-    // 整行唯一动作: 右侧栏打开完整 diff 视图(无内嵌展开形态)
+  const fName = dispPath.split(/[\\/]/).pop() || "";
+  if (fName) {
+    row.querySelector(".tdesc").textContent = fName;
+    row.title = dispPath + " — 点击在右侧查看变更";
+  }
+  // 行尾: 增删统计(绿/红)插在耗时与状态之间; 状态字保留
+  const tail = row.querySelector(".t-dur");
+  if (tail) {
+    const stat = document.createElement("span");
+    stat.className = "tdiff-stat";
+    stat.innerHTML = '<b class="ta">+' + add + '</b><b class="td">-' + del + '</b>';
+    tail.insertAdjacentElement("beforebegin", stat);
+  }
+  row.classList.add("has-diff");
+  row.onclick = () => {
+    // 整行唯一动作: 右侧栏打开完整 diff 视图
     if (window.openDiffPanel) window.openDiffPanel(diffText, meta);
   };
-  wrap.appendChild(head);
-  row.insertAdjacentElement("afterend", wrap);   // 紧跟工具行下方, 同组缩进
 }
 
 function setToolState(row, kind) {
