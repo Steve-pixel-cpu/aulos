@@ -794,10 +794,11 @@ function setToolState(row, kind) {
   }
 }
 
-function completeToolCard(row, { is_error, denied, result_meta, output, duration_ms }) {
+function completeToolCard(row, { is_error, denied, result_meta, output }) {
   // 服务端带回的执行耗时(20261212): 存行上供分组头/探索组摘要累计——
-  // 此前只有实时路径有 _t0 可折算, 回放行永远没有耗时, 探索组头部
-  // 只能显示"完成 N 项操作"而非真实工作时间。
+  // duration_ms 在 result_meta 里(顶层没有), 此前解构顶层字段恒 undefined,
+  // 回放行永远没有耗时, 探索组头部只能落「完成 N 项操作」。
+  const duration_ms = result_meta && result_meta.duration_ms;
   if (typeof duration_ms === "number" && duration_ms > 0) row._ms = duration_ms;
   row._t0 = 0;   // 有服务端耗时后不再走客户端折算分支
   // present_plan 特判, 按卡的形态分流:
