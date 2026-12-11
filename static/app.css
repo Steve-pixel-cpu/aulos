@@ -4991,17 +4991,22 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     transition: transform .18s cubic-bezier(.16, 1, .3, 1);
   }
   .explore-group .eg-sub.collapsed .eg-sub-chev { transform: rotate(-90deg); }
-  /* 轨迹: 只在二层展开时显示; 不加额外缩进——
-   * tool-row 自带 38px 组缩进已与摘要行错落(用户反馈 Tool call 缩进太多) */
+  /* 轨迹: 只在二层展开时显示; 不加额外缩进 */
   .explore-group .eg-trace[hidden] { display: none; }
   .explore-group .eg-trace {
     margin-top: 6px;
   }
-  /* 轨迹内的工具组/思考行: 不叠加 38px 组缩进(已嵌在探索组的 38px 里,
-   * 再缩就是双倍——用户反馈 Tool call 缩进太多), 顶到轨迹左缘 */
-  .explore-group .eg-trace .tool-group,
+  /* 对齐基准 = assistant 正文轨(38px, .msg.assistant padding-left):
+   * 轨迹内工具组的 38px 自带缩进恰好落在这条轨上, 保留不动;
+   * 只有嵌套组的 margin 会被探索组的 38px 再叠一层, 故组内思考行等
+   * 无自带缩进的元素补足到正文轨 */
   .explore-group .eg-trace .think-row,
   .explore-group .eg-trace .think-live-wrap {
+    margin-left: 38px;
+  }
+  .explore-group .eg-body > .tool-group,
+  .explore-group .eg-body > .think-row,
+  .explore-group .eg-body > .think-live-wrap {
     margin-left: 0;
   }
   .explore-group .eg-body > .tool-group,
