@@ -360,24 +360,13 @@ function addAssistantBubble(html, raw, col) {
   const targetCol = col || msgCol();
   const div = document.createElement("div");
   div.className = "msg assistant";
-  /* 同一轮连续回复去噪: 向前回溯最近一条 .msg, 若同为 assistant(中间仅隔
-   * 工具组/思考行等过程节点), 标记 .cont 隐藏重复头像并保持正文左缘严格对齐 */
-  for (let p = targetCol.lastElementChild; p; p = p.previousElementSibling) {
-    if (p.classList && p.classList.contains("msg")) {
-      if (p.classList.contains("assistant")) div.classList.add("cont");
-      break;
-    }
-  }
-  const avatar = document.createElement("img");
-  avatar.className = "avatar";
-  avatar.src = iconUrl();
-  avatar.alt = "";
+  /* 头像已移除(20261211 用户反馈): 聊天流不再渲染 assistant 头像,
+   * 正文直接顶格——.cont 连续段落去重逻辑随之作废 */
   const b = document.createElement("div");
   b.className = "bubble";
   b.innerHTML = html || "";
   decorateCode(b);
   decorateTables(b);
-  div.appendChild(avatar);
   div.appendChild(b);
   targetCol.appendChild(div);
   scrollToBottom();
