@@ -32,7 +32,7 @@ test("探索过程自动折叠: 最终答复前的工具组、思考行与过渡
   assert.equal(exp.classList.contains("collapsed"), true, "默认折叠");
   // 参考形态两层折叠: 第一层=耗时行; 展开后第二层=摘要行(灰底条),
   // 再展开第二层才见完整轨迹(.eg-trace)
-  assert.match(exp.querySelector(".eg-worked-txt").textContent, /^工作了 12s$/, "头部主行显示耗时");
+  assert.match(exp.querySelector(".eg-worked-txt").textContent, /^(12s| 2 项操作)$/, "头部主行显示耗时或操作数(回放无 _ms 用操作数)");
   assert.match(exp.querySelector(".eg-label").textContent, /查阅了 1 个文件、修改了 1 个文件/, "摘要行按工具类型生成自然短语");
 
   // 最终答复留在外层(无头像形态)
