@@ -592,16 +592,16 @@ function foldTurnExplorations(col) {
     const head = document.createElement("button");
     head.type = "button";
     head.className = "eg-head";
-    // 第一层头部: 只放「工作了 X ▾」; 摘要在 body 内的 .eg-sub(第二层)
-    // 历史回放的组没有 _ms(只有实时行累加)——用节点数兜底, 不说"片刻"
-    const durTxt = totalMs >= 1000 ? fmtToolDur(totalMs)
-      : (toolCount > 0 ? ` ${toolCount} 项操作` : ` ${nodeCount} 步`);
+    // 第一层头部: 「Worked for X ▾」; 无耗时数据的回放组不显示这一行
+    // (用户反馈: 「N 项操作」兜底不要), 只留摘要行承担折叠入口
+    const hasDur = totalMs >= 1000;
     head.innerHTML =
       '<span class="eg-worked">' +
-      (totalMs >= 1000 ? (isEn ? "Worked for " : "工作了 ") : (isEn ? "Worked:" : "完成 ")) +
+      (hasDur ? (isEn ? "Worked for " : "工作了 ") : "") +
       '<span class="eg-worked-txt"></span>' +
       '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>';
-    head.querySelector(".eg-worked-txt").textContent = durTxt;
+    head.querySelector(".eg-worked-txt").textContent =
+      hasDur ? fmtToolDur(totalMs) : "";
     head.onclick = () => {
       const open = wrap.classList.toggle("collapsed");
       head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";

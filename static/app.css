@@ -4990,11 +4990,11 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     transition: transform .18s cubic-bezier(.16, 1, .3, 1);
   }
   .explore-group .eg-sub.collapsed .eg-sub-chev { transform: rotate(-90deg); }
-  /* 轨迹: 只在二层展开时显示; 左缘比摘要条缩进一档 */
+  /* 轨迹: 只在二层展开时显示; 不加额外缩进——
+   * tool-row 自带 38px 组缩进已与摘要行错落(用户反馈 Tool call 缩进太多) */
   .explore-group .eg-trace[hidden] { display: none; }
   .explore-group .eg-trace {
     margin-top: 6px;
-    padding-left: 10px;
   }
   .explore-group .eg-body > .tool-group,
   .explore-group .eg-body > .think-row,
