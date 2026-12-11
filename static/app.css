@@ -4970,21 +4970,20 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     margin-top: 6px;
     padding: 4px 0 4px 0;   /* 左缘与头部「工作了」文字对齐(不再加 12px 引导缩进) */
   }
-  /* 第二层摘要行: 灰底圆角条, 左缘与头部对齐; 点它展开完整轨迹 */
+  /* 第二层摘要行: 无背景块(用户反馈), 左缘与头部对齐; 点它展开轨迹 */
   .explore-group .eg-sub {
     display: flex; align-items: center; gap: 6px;
-    width: 100%; padding: 7px 10px;
-    border: none; background: var(--surface-2);
-    border-radius: var(--r-sm);
-    color: var(--text-2);
+    width: 100%; padding: 3px 8px 3px 0;
+    border: none; background: transparent;
+    color: var(--text-3);
     font-family: inherit;
     font-size: calc(12.5px * var(--fs-ui));
-    font-weight: 500;
+    font-weight: 400;
     cursor: pointer;
     text-align: left;
-    transition: background .14s;
+    transition: color .14s;
   }
-  .explore-group .eg-sub:hover { background: var(--hover); }
+  .explore-group .eg-sub:hover { color: var(--text-2); }
   .explore-group .eg-sub .eg-sub-chev {
     flex: none; margin-left: auto;
     color: var(--text-3);

@@ -766,11 +766,13 @@ function setToolState(row, kind) {
   st.className = "tstate " + kind;
   st.textContent = { run: t("ws_handlers.031"), ok: t("ws_handlers.032"), err: t("ws_handlers.033"),
                      denied: t("ws_handlers.034"), stopped: t("ws_handlers.035") }[kind] || kind;
-  // 耗时小字: 结果闭合那一刻起算。过短（<100ms，历史回放/同 tick 闭合）不显示,
-  // 避免整列 "0.0s" 噪音; 悬空收口的行没有 _t0 也不显示
+  // 耗时小字: 优先服务端带回的 duration_ms(回放行也有真实耗时, 20261212),
+  // 其次客户端 _t0 折算; 过短(<100ms)不显示避免 "0.0s" 噪音
   const dur = row.querySelector(".t-dur");
-  if (row._t0 && kind !== "run") {
-    const ms = Date.now() - row._t0;
+  const ms = typeof row._ms === "number" && row._ms > 0
+    ? row._ms
+    : (row._t0 ? Date.now() - row._t0 : 0);
+  if (ms > 0 && kind !== "run") {
     if (ms >= 100) dur.textContent = fmtToolDur(ms);
     // 分组总耗时: 同一把尺子, 闭合行累加到所属分组(头部摘要用)
     const grp = row.closest(".tool-group");
@@ -792,7 +794,12 @@ function setToolState(row, kind) {
   }
 }
 
-function completeToolCard(row, { is_error, denied, result_meta, output }) {
+function completeToolCard(row, { is_error, denied, result_meta, output, duration_ms }) {
+  // 服务端带回的执行耗时(20261212): 存行上供分组头/探索组摘要累计——
+  // 此前只有实时路径有 _t0 可折算, 回放行永远没有耗时, 探索组头部
+  // 只能显示"完成 N 项操作"而非真实工作时间。
+  if (typeof duration_ms === "number" && duration_ms > 0) row._ms = duration_ms;
+  row._t0 = 0;   // 有服务端耗时后不再走客户端折算分支
   // present_plan 特判, 按卡的形态分流:
   //   .plan-card（历史回放计划卡）: 只更新状态徽标（拒绝=已拒, 其余=已批）,
   //     不追加输出面板/不降级——全文重看靠卡片点击（renderHistoryPlanCard）。

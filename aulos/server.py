@@ -681,18 +681,21 @@ class EmittingToolRegistry(ToolRegistry):
     def execute(self, name: str, tool_input_json: str,
                 tool_use_id: Optional[str] = None) -> str:
         emit = dispatch.current()
+        t0 = time.monotonic()
         try:
             result = self._inner.execute(
                 name, tool_input_json, workdir=dispatch.current_workdir())
         except Exception as e:
             if emit:
                 emit({"type": "tool_result", "id": tool_use_id, "name": name,
-                      "input": tool_input_json, "output": str(e), "is_error": True})
+                      "input": tool_input_json, "output": str(e), "is_error": True,
+                      "duration_ms": int((time.monotonic() - t0) * 1000)})
             raise
         if emit:
             payload = {"type": "tool_result", "id": tool_use_id, "name": name,
                        "input": tool_input_json, "output": str(result),
-                       "is_error": False}
+                       "is_error": False,
+                       "duration_ms": int((time.monotonic() - t0) * 1000)}
             meta = result_meta(result)   # ToolOutput._meta（write_file 的 diff 等）
             if meta:
                 payload["result_meta"] = meta
