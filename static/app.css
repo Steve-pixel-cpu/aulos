@@ -5002,14 +5002,15 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .explore-group .eg-trace {
     margin-top: 6px;
   }
-  /* 轨迹内 Tool call 轻缩进(18px): 与顶格的 Worked/摘要行错落一档,
-   * 不再跟 38px 深轨(用户反馈「不要一起缩进这么多」) */
+  /* 轨迹内 Tool call: margin 9px(自身 padding 9px)→文字左缘 18px,
+   * 与轨迹内正文(18px)严格对齐——此前 18px margin 使文字落到 27px 偏深
+   * (用户反馈工作时缩进还是太多) */
   .explore-group .eg-trace .tool-group,
   .explore-group .eg-trace .tool-row,
   .explore-group .eg-trace .td-wrap,
   .explore-group .eg-trace .think-row,
   .explore-group .eg-trace .think-live-wrap {
-    margin-left: 18px;
+    margin-left: 9px;
   }
   .explore-group .eg-body > .tool-group,
   .explore-group .eg-body > .think-row,
