@@ -3683,10 +3683,19 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .tool-row:hover {
     background: color-mix(in srgb, var(--text) 4%, transparent);
   }
-  /* 图标: 裸露小图标(无徽章底), 与参考图一致 */
+  /* 图标: 裸露小图标(无徽章底), 与参考图一致;
+   * 已结束的行去掉图标(20261211 用户反馈)——图标只在运行中(活性提示)出现 */
   .tool-row .t-ico {
     background: transparent;
     color: var(--text-3);
+  }
+  .tool-row[data-state="ok"] .t-ico,
+  .tool-row[data-state="err"] .t-ico,
+  .tool-row[data-state="denied"] .t-ico,
+  .tool-row[data-state="stopped"] .t-ico { display: none; }
+  .tool-row[data-state="run"] .t-ico {
+    color: var(--text-2);
+    animation: spin .8s linear infinite;
   }
   /* 状态点: ok 态不显示(成功是常态, 绿点也是噪音——用户反馈去掉);
    * bad/run 三态保留 */
