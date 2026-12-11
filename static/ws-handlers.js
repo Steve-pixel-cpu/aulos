@@ -697,36 +697,44 @@ function addToolCard({ id, name, input, result }, col) {
 
 /* ---------- diff 展示: write_file 结果卡的统一 diff 面板 ----------
  * 服务端在 tool_result 事件/历史回放里带 result_meta.diff（unified diff）。
- * 面板插在工具行下方, 默认折叠, 点头部展开/收起; ± 行绿/红着色。 */
+ * 20261210 重构: 原样渲染的 ---/+++/@@ 头是噪音(用户反馈"看不懂的符号"),
+ * 解析后头部只留 文件名 + 增删统计, 正文只渲染 ±/上下文行; 默认展开。 */
 function renderDiffPanel(row, diffText, meta) {
   if (!diffText || row.querySelector(".td-wrap")) return;
   const lines = diffText.split(String.fromCharCode(10));
-  // 统计增删行数（跳过 ---/+++/@@ 头）
-  let add = 0, del = 0;
+  // 统计增删行数 + 提取文件路径（---/+++ 头行自身不渲染进正文）
+  let add = 0, del = 0, newPath = "";
   for (const l of lines) {
-    if (l.startsWith("+") && !l.startsWith("+++")) add++;
-    else if (l.startsWith("-") && !l.startsWith("---")) del++;
+    if (l.startsWith("+++") && l.includes("/")) newPath = l.replace(/^\+\+\+\s*/, "");
+    else if (l.startsWith("---") && l.includes("/")) { /* old path 不展示 */ }
+    else if (l.startsWith("+")) add++;
+    else if (l.startsWith("-")) del++;
   }
+  // 展示名: 去 git 风格 b/ 前缀, 只留文件名(完整路径进 title 悬停可见)
+  const dispPath = newPath.replace(/^[ab]\//, "");
+  const fName = dispPath.split(/[\\/]/).pop() || (meta && meta.created ? t("ws_handlers.029") : t("ws_handlers.030"));
   const wrap = document.createElement("div");
-  wrap.className = "td-wrap";
+  wrap.className = "td-wrap open";
   const head = document.createElement("button");
   head.type = "button";
   head.className = "td-head";
+  head.title = dispPath || "";
   head.innerHTML =
-    '<span class="td-caret">▸</span>' +
-    '<span class="td-sum">' + (meta && meta.created ? t("ws_handlers.029") : t("ws_handlers.030")) + '</span>' +
+    '<span class="td-caret">▾</span>' +
+    '<span class="td-file"></span>' +
     '<span class="td-add">+' + add + '</span><span class="td-del">-' + del + '</span>';
+  head.querySelector(".td-file").textContent = fName;
   const body = document.createElement("div");
   body.className = "td-body";
-  body.hidden = true;
   const table = document.createElement("div");
   table.className = "td-table";
   for (const l of lines) {
-    const ln = document.createElement("div");
+    // 噪音行不渲染: ---/+++ 文件头(已在头部展示)与 @@ hunk 定位(内部细节)
+    if (l.startsWith("---") || l.startsWith("+++") || l.startsWith("@@")) continue;
     let cls = "ctx";
-    if (l.startsWith("+") && !l.startsWith("+++")) cls = "add";
-    else if (l.startsWith("-") && !l.startsWith("---")) cls = "del";
-    else if (l.startsWith("@@")) cls = "hunk";
+    if (l.startsWith("+")) cls = "add";
+    else if (l.startsWith("-")) cls = "del";
+    const ln = document.createElement("div");
     ln.className = "td-line " + cls;
     ln.textContent = l.length ? l : " ";
     table.appendChild(ln);
@@ -735,6 +743,7 @@ function renderDiffPanel(row, diffText, meta) {
   head.onclick = () => {
     body.hidden = !body.hidden;
     head.querySelector(".td-caret").textContent = body.hidden ? "▸" : "▾";
+    wrap.classList.toggle("open", !body.hidden);
   };
   wrap.appendChild(head);
   wrap.appendChild(body);
