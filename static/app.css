@@ -1022,7 +1022,7 @@
    * 运行中保持展开（头部脉冲"运行中…"）, 轮次结束由 JS 收起为大分组。 */
   .tool-group {
     margin: 2px 0 calc(10px * var(--density)) 38px;
-    border-left: 2px solid var(--border-strong);
+    border-left: 2px solid transparent;   /* 竖轨已去(20261211), 保留宽度占位不动缩进 */
     animation: msg-in .22s ease;
   }
   .tool-group .tg-head {
@@ -3993,10 +3993,10 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     color: var(--text-3);
   }
 
-  /* ---------- 展开态: 左竖轨转渐隐时间轴, 折叠时竖轨净空 ---------- */
+  /* ---------- 展开态: 左竖轨已去掉(用户反馈"对齐线"多余), 缩进保留 ---------- */
   .tool-group { border-left-color: transparent; transition: border-color .15s; }
   .tool-group:not(.collapsed) {
-    border-left-color: color-mix(in srgb, var(--text) 11%, transparent);
+    border-left-color: transparent;
   }
   .tool-group:not(.collapsed) .tg-head { margin-bottom: 2px; }
 
