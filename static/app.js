@@ -782,6 +782,80 @@ function closeFilePanel() {
   if (pane) pane.classList.remove("file-open");
 }
 
+/* ---------- diff 侧栏视图: 点 diff 卡头部在 #file-panel 里看完整变更 ----------
+ * 复用文件面板的开合/拖宽/关闭, 只是 body 换成 diff 行(行号+±着色)。
+ * 与 openFilePanel 共享 _filePanelSeq 竞态防护。 */
+function openDiffPanel(diffText, meta) {
+  const pane = $("pane");
+  const body = $("file-body");
+  if (!pane || !body || !diffText) return;
+  pane.classList.remove("plan-open", "sa-open");
+  pane.classList.add("file-open");
+
+  const lines = diffText.split(String.fromCharCode(10));
+  let add = 0, del = 0, newPath = "";
+  for (const l of lines) {
+    if (l.startsWith("+++") && l.includes("/")) newPath = l.replace(/^\+\+\+\s*/, "");
+    else if (l.startsWith("+")) add++;
+    else if (l.startsWith("-")) del++;
+  }
+  const dispPath = newPath.replace(/^[ab]\//, "");
+  const fName = dispPath.split(/[\\/]/).pop() || "diff";
+
+  const dot = fName.lastIndexOf(".");
+  const ext = dot > 0 ? fName.slice(dot + 1).toLowerCase() : "";
+  const fm = FILE_EXT_META[ext] || { tag: "F", cls: "ext-md" };
+  const badgeEl = $("file-badge");
+  if (badgeEl) {
+    badgeEl.className = "fp-badge " + fm.cls;
+    badgeEl.textContent = fm.tag;
+  }
+  $("file-name").textContent = fName;
+  $("file-rel").textContent = dispPath || fName;
+  const linesEl = $("file-lines");
+  if (linesEl) {
+    linesEl.textContent = "+" + add + " -" + del;
+    linesEl.hidden = false;
+  }
+  // 复制路径钮在 diff 视图无路径可复制: 藏掉(打开文件视图时会复位)
+  const copyBtn = $("file-copy-path");
+  if (copyBtn) copyBtn.hidden = true;
+
+  body.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "fp-code-wrap fp-diff";
+  // unified diff: 解析 @@ -a,b +c,d 得双侧行号基点, ± 行分别走 old/new 计数
+  let oldLn = 0, newLn = 0;
+  for (const l of lines) {
+    if (l.startsWith("---") || l.startsWith("+++")) continue;
+    if (l.startsWith("@@")) {
+      const m = l.match(/-(\d+)/);
+      oldLn = m ? parseInt(m[1], 10) - 1 : 0;
+      const m2 = l.match(/\+(\d+)/);
+      newLn = m2 ? parseInt(m2[1], 10) - 1 : 0;
+      const h = document.createElement("div");
+      h.className = "fp-line fp-hunk";
+      h.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
+      h.querySelector(".fp-code").textContent = l;
+      wrap.appendChild(h);
+      continue;
+    }
+    const kind = l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "ctx";
+    if (kind !== "del") newLn++;
+    if (kind !== "add") oldLn++;
+    const row = document.createElement("div");
+    row.className = "fp-line " + kind;
+    const lnTxt = kind === "del" ? String(oldLn) : String(newLn);
+    row.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
+    row.querySelector(".fp-ln").textContent = lnTxt;
+    row.querySelector(".fp-code").textContent = l.length ? l : " ";
+    wrap.appendChild(row);
+  }
+  body.appendChild(wrap);
+  body.scrollTop = 0;
+}
+window.openDiffPanel = openDiffPanel;
+
 function activeSessionWorkdir() {
   if (state.draft) return state.draftDir || "";
   const run = curRun();
@@ -820,6 +894,9 @@ async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
       linesEl.hidden = true;
     }
   }
+  // 复制路径钮: diff 视图藏掉过, 文件视图恢复(视图切换共用面板)
+  const copyBtn = $("file-copy-path");
+  if (copyBtn) copyBtn.hidden = false;
   body.innerHTML = '<div class="fp-state">…</div>';
 
   try {

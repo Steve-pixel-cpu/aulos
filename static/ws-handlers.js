@@ -741,8 +741,14 @@ function renderDiffPanel(row, diffText, meta) {
   }
   body.appendChild(table);
   head.onclick = () => {
+    // 点文件名区: 在右侧栏打开完整 diff 视图; 点 ▸/▾ 图标: 原地折叠展开
+    if (window.openDiffPanel) window.openDiffPanel(diffText, meta);
+  };
+  const caret = head.querySelector(".td-caret");
+  caret.onclick = (ev) => {
+    ev.stopPropagation();
     body.hidden = !body.hidden;
-    head.querySelector(".td-caret").textContent = body.hidden ? "▸" : "▾";
+    caret.textContent = body.hidden ? "▸" : "▾";
     wrap.classList.toggle("open", !body.hidden);
   };
   wrap.appendChild(head);

@@ -5143,6 +5143,22 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     opacity: 1;
     font-weight: 600;
   }
+  /* diff 视图(#file-panel 里的变更视图): ±行整行着色 + 行号同色;
+   * hunk 定位行(@@)退为居中小字——它是元信息不是代码 */
+  .fp-diff .fp-line.add { background: var(--ok-soft); box-shadow: inset 2px 0 0 var(--ok); }
+  .fp-diff .fp-line.del { background: var(--err-soft); box-shadow: inset 2px 0 0 var(--err); }
+  .fp-diff .fp-line.add .fp-code { color: color-mix(in srgb, var(--ok) 78%, var(--text)); }
+  .fp-diff .fp-line.del .fp-code { color: color-mix(in srgb, var(--err) 78%, var(--text)); }
+  .fp-diff .fp-line.add .fp-ln { color: var(--ok); opacity: .9; }
+  .fp-diff .fp-line.del .fp-ln { color: var(--err); opacity: .9; }
+  .fp-diff .fp-line.fp-hunk {
+    padding: 7px 18px 7px 0;
+    background: var(--surface-2);
+  }
+  .fp-diff .fp-line.fp-hunk .fp-code {
+    color: var(--text-3); font-size: calc(11px * var(--fs-ui));
+    text-align: center; flex: 1;
+  }
   .fp-code {
     white-space: pre;
     color: var(--text);
