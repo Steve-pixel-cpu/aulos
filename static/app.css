@@ -845,8 +845,9 @@
   .q-card.promoting { opacity: .55; }
   .q-card.promoting button { pointer-events: none; }
 
-  /* assistant 消息: 无框正文（文档感）。头像已移除(20261211), 正文直接顶格 */
-  .msg.assistant { gap: 0; }
+  /* assistant 消息: 头像已移除(20261211), 正文以 38px 左缩进保持与工具组/
+   * 探索组共轨(原 avatar 27px+gap 11px 恰好也是 38px, 视觉左缘不变) */
+  .msg.assistant { gap: 0; padding-left: 38px; }
   .msg.assistant .bubble {
     flex: 1; min-width: 0; font-size: calc(14px * var(--fs-chat)); line-height: 1.75; word-break: break-word;
   }
@@ -4313,8 +4314,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     background: linear-gradient(180deg, transparent, #f4f4f6 78%);
   }
 
-  /* assistant 消息: 头像已移除(20261211), 正文顶格, 无 .cont 变体 */
-  .msg.assistant { gap: 0; }
+  /* assistant 消息: 头像已移除(20261211), 38px 缩进与工具组/探索组共轨 */
+  .msg.assistant { gap: 0; padding-left: 38px; }
 
   /* 侧栏极简降噪精修:
    * 1) 顶部去框化: 新建任务/搜索统一为无框轻量行, 快捷键去框且常态隐藏(悬停才现), 顶部仅保留分段槽一个容器
