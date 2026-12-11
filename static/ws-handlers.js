@@ -636,6 +636,26 @@ function foldTurnExplorations(col) {
     // 最终结论气泡保留完整头像展示
     seg[finalIdx].classList.remove("cont");
   }
+  // 兜底(20261212): 折叠完成后若组头部缺耗时行但组内已有累计耗时,
+  // 现场补建——防「轮次收口早于最后一个工具行 _ms 累加」之类的时序尾巴
+  // (用户反馈: 对话结束时间没自动出来, 要刷新才出现)。
+  col.querySelectorAll(".explore-group").forEach(exp => {
+    const tgMs = [...exp.querySelectorAll(".tool-group")]
+      .reduce((a, g) => a + (typeof g._ms === "number" && g._ms > 0 ? g._ms : 0), 0);
+    if (tgMs < 1000) return;
+    const isEn = document.documentElement.dataset.lang === "en";
+    const txt = exp.querySelector(".eg-worked-txt");
+    if (txt) { txt.textContent = fmtToolDur(tgMs); return; }
+    const head = exp.querySelector(".eg-head");
+    if (!head) return;
+    const span = document.createElement("span");
+    span.className = "eg-worked";
+    span.innerHTML = (isEn ? "Worked for " : "工作了 ") +
+      '<span class="eg-worked-txt"></span>' +
+      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    span.querySelector(".eg-worked-txt").textContent = fmtToolDur(tgMs);
+    head.prepend(span);
+  });
 }
 
 /* 按本轮实际执行的工具组合生成自然简洁的折叠摘要文案(不用生硬的"并"或"&") */
