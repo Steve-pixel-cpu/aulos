@@ -3684,18 +3684,11 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     background: color-mix(in srgb, var(--text) 4%, transparent);
   }
   /* 图标: 裸露小图标(无徽章底), 与参考图一致;
-   * 已结束的行去掉图标(20261211 用户反馈)——图标只在运行中(活性提示)出现 */
+   * 20261212 澄清: 用户要去掉的是工具组头部的锤子(Tool call 行)图标,
+   * 不是各行自己的文件/终端图标——恢复全部行内图标 */
   .tool-row .t-ico {
     background: transparent;
     color: var(--text-3);
-  }
-  .tool-row[data-state="ok"] .t-ico,
-  .tool-row[data-state="err"] .t-ico,
-  .tool-row[data-state="denied"] .t-ico,
-  .tool-row[data-state="stopped"] .t-ico { display: none; }
-  .tool-row[data-state="run"] .t-ico {
-    color: var(--text-2);
-    animation: spin .8s linear infinite;
   }
   /* 状态点: ok 态不显示(成功是常态, 绿点也是噪音——用户反馈去掉);
    * bad/run 三态保留 */
@@ -3966,6 +3959,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   /* 头部图标: 锤子常驻(替代原工具箱线性图标, 弱色 14px);
    * 运行中同一把锤子做敲击动画(绕柄尾抬起-砸下-顿一拍) —— 不换图标不跳动 */
   .tool-group .tg-ico-wrap {
+    /* 锤子图标已移除(20261212 用户澄清: 去掉的是组头部的锤子)——
+     * 占位保留, 行几何不变 */
+    visibility: hidden;
     flex: none; display: inline-flex; width: 14px; height: 14px;
     position: relative; align-items: center; justify-content: center;
     color: var(--text-3);

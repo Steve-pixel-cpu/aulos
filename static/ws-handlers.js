@@ -592,27 +592,43 @@ function foldTurnExplorations(col) {
     const head = document.createElement("button");
     head.type = "button";
     head.className = "eg-head";
-    // 参考形态(Claude): 头部=「Worked for 1m ▾」耗时行, 摘要为折叠态下的第二行
+    // 第一层头部: 只放「工作了 X ▾」; 摘要在 body 内的 .eg-sub(第二层)
     const durTxt = totalMs >= 1000 ? fmtToolDur(totalMs) : (isEn ? "a moment" : "片刻");
     head.innerHTML =
       '<span class="eg-worked"><span class="eg-worked-txt"></span>' +
-      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>' +
-      '<span class="eg-label"></span>';
+      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>';
     head.querySelector(".eg-worked-txt").textContent =
       (isEn ? "Worked for " : "工作了 ") + durTxt;
-    head.querySelector(".eg-label").textContent = label;
     head.onclick = () => {
       const open = wrap.classList.toggle("collapsed");
       head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
     };
 
+    // 两层折叠(参考图): body 内第一行是摘要行(.eg-sub 灰底条, 可独立折叠),
+    // 其后 .eg-trace 装完整轨迹——只在摘要行展开时显示
     const body = document.createElement("div");
     body.className = "eg-body";
+    const sub = document.createElement("button");
+    sub.type = "button";
+    sub.className = "eg-sub collapsed";
+    sub.innerHTML =
+      '<span class="eg-label"></span>' +
+      '<svg class="eg-sub-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    sub.querySelector(".eg-label").textContent = label;
+    sub.onclick = () => {
+      const open = sub.classList.toggle("collapsed");
+      sub.querySelector(".eg-sub-chev").style.transform = open ? "" : "rotate(180deg)";
+      trace.hidden = open;
+    };
+    const trace = document.createElement("div");
+    trace.className = "eg-trace";
+    trace.hidden = true;   // 二层默认收起: 一层展开只见摘要条, 再点才见轨迹
+    body.append(sub, trace);
     wrap.append(head, body);
 
     const anchor = foldable[0];
     col.insertBefore(wrap, anchor);
-    for (const el of foldable) body.appendChild(el);
+    for (const el of foldable) trace.appendChild(el);
 
     // 最终结论气泡保留完整头像展示
     seg[finalIdx].classList.remove("cont");

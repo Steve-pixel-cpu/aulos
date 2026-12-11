@@ -30,19 +30,29 @@ test("探索过程自动折叠: 最终答复前的工具组、思考行与过渡
   const exp = col.querySelector(".explore-group");
   assert.ok(exp, "生成 .explore-group 折叠容器");
   assert.equal(exp.classList.contains("collapsed"), true, "默认折叠");
-  // 参考形态: 头部主行=「工作了 X」耗时 + 下拉箭头; 第二行=灰色动作摘要
+  // 参考形态两层折叠: 第一层=耗时行; 展开后第二层=摘要行(灰底条),
+  // 再展开第二层才见完整轨迹(.eg-trace)
   assert.match(exp.querySelector(".eg-worked-txt").textContent, /^工作了 12s$/, "头部主行显示耗时");
   assert.match(exp.querySelector(".eg-label").textContent, /查阅了 1 个文件、修改了 1 个文件/, "摘要行按工具类型生成自然短语");
-  assert.equal(exp.querySelectorAll(".eg-body > *").length, 3, "思考行 + 过渡说明 + 工具组均收进 .eg-body");
 
   // 最终答复留在外层(无头像形态)
   const topAsst = col.querySelectorAll(":scope > .msg.assistant");
   assert.equal(topAsst.length, 1, "外层只保留最终一条助手答复");
   assert.equal(topAsst[0].querySelector(".avatar"), null, "无头像形态");
 
-  // 点击头部展开/收起
+  // 第一层展开: body 显示摘要条, 但轨迹仍隐藏(二层收起)
   exp.querySelector(".eg-head").click();
-  assert.equal(exp.classList.contains("collapsed"), false, "点击展开探索轨迹");
+  assert.equal(exp.classList.contains("collapsed"), false, "一层点击展开");
+  const sub = exp.querySelector(".eg-sub");
+  const trace = exp.querySelector(".eg-trace");
+  assert.ok(sub, "二层摘要条存在");
+  assert.equal(trace.hidden, true, "二层默认收起, 不直接暴露轨迹");
+
+  // 第二层展开: 轨迹可见, 思考行 + 过渡说明 + 工具组均收进 .eg-trace
+  sub.click();
+  assert.equal(sub.classList.contains("collapsed"), false, "二层点击展开");
+  assert.equal(trace.hidden, false, "展开后轨迹可见");
+  assert.equal(trace.children.length, 3, "思考行 + 过渡说明 + 工具组均收进 .eg-trace");
 });
 
 test("文件名胶囊渲染与右侧 #file-panel 预览定位行号", async () => {
