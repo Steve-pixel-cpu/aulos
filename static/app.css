@@ -4323,8 +4323,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
    * 探索组轨迹内的正文跟随轨迹轻缩进 18px(与 Tool call 对齐) */
   .msg.assistant { gap: 0; padding-left: 0; }
   .explore-group .eg-trace .msg.assistant {
-    /* 与 Tool call 文字左缘对齐: 行 18px margin + 9px padding = 27px */
-    padding-left: 27px;
+    /* 与 Tool call 文字左缘对齐: 行 9px margin + 9px padding = 18px */
+    padding-left: 18px;
   }
 
   /* 侧栏极简降噪精修:
