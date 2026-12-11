@@ -1068,6 +1068,15 @@
     flex: 0 1 auto; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-family: var(--font-mono); font-size: calc(11.5px * var(--fs-ui));
+    color: var(--text-2); font-weight: 400;
+  }
+  /* 文件型工具(edit_file/read_file/write_file)的描述是文件名: 统一主文字色+500,
+   * 避免有 diff 的行加粗、纯读取不加粗的粗细不一致(用户反馈) */
+  .tool-row.has-diff .tdesc,
+  .tool-row[data-tool="read_file"] .tdesc,
+  .tool-row[data-tool="write_file"] .tdesc,
+  .tool-row[data-tool="edit_file"] .tdesc {
+    color: var(--text); font-weight: 500;
   }
   .tool-row .t-dur {
     flex: none; font-family: var(--font-mono);
@@ -1076,7 +1085,10 @@
   .tool-row .tstate { flex: none; }
   .tstate::before { content: "· "; }
   .tstate.run { animation: pulse 1.2s infinite; }
-  .tstate.ok { color: color-mix(in srgb, var(--ok) 72%, var(--text-3)); }
+  /* 成功是常态不写字(用户反馈: 满屏「已完成」是噪音)——只以行尾小绿点示意;
+   * 失败/拒绝/停止才显示文字(异常才出声) */
+  .tstate.ok { color: var(--ok); font-size: 0; }
+  .tstate.ok::before { content: "· "; font-size: calc(10.5px * var(--fs-ui)); }
   .tstate.err { color: var(--err); }
   .tstate.denied { color: var(--warn); }
   .tstate.stopped { color: var(--warn); }
@@ -1157,13 +1169,10 @@
   .td-add { flex: none; color: var(--ok); font-family: var(--font-mono); }
   .td-del { flex: none; color: var(--err); font-family: var(--font-mono); }
   .td-body { max-height: 340px; overflow: auto; border-top: 1px solid var(--border); }
-  /* diff 融合工具行: 文件名替换描述、行尾增删统计; 点整行开右栏 diff 视图 */
+  /* diff 融合工具行: 行尾增删统计; 点整行开右栏 diff 视图
+   * (文件名样式已并入上方文件型工具统一规则, 不再单独加粗) */
   .tool-row.has-diff { cursor: pointer; }
   .tool-row.has-diff:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
-  .tool-row.has-diff .tdesc {
-    font-family: var(--font-mono);
-    color: var(--text); font-weight: 500;
-  }
   .tdiff-stat {
     flex: none; display: inline-flex; gap: 6px;
     font-family: var(--font-mono);
