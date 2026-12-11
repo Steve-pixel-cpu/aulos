@@ -4949,8 +4949,10 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .explore-group .eg-label {
     color: var(--text-3); font-weight: 400;
   }
-  .explore-group:not(.collapsed) .eg-label {
-    display: none;   /* 展开后轨迹自明, 摘要行让位 */
+  /* 注意: 该 display:none 只该作用于旧单行形态的头部 eg-label;
+   * 摘要文字现居 .eg-sub 内(永远显示), 用直接子代选择器避免误伤 */
+  .explore-group:not(.collapsed) > .eg-head .eg-label {
+    display: none;
   }
   .explore-group .eg-head:hover {
     color: var(--text-2);
