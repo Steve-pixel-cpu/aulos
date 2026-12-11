@@ -3959,10 +3959,10 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   /* 头部图标: 锤子常驻(替代原工具箱线性图标, 弱色 14px);
    * 运行中同一把锤子做敲击动画(绕柄尾抬起-砸下-顿一拍) —— 不换图标不跳动 */
   .tool-group .tg-ico-wrap {
-    /* 锤子图标已移除(20261212 用户澄清: 去掉的是组头部的锤子)——
-     * 占位保留, 行几何不变 */
-    visibility: hidden;
-    flex: none; display: inline-flex; width: 14px; height: 14px;
+    /* 锤子图标已移除(20261212): display:none 不留占位——组头文字直接
+     * 顶到组左缘, 与下方工具行图标对齐(用户反馈「不要缩进」) */
+    display: none;
+    flex: none; width: 14px; height: 14px;
     position: relative; align-items: center; justify-content: center;
     color: var(--text-3);
   }
