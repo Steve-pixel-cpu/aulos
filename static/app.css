@@ -4319,8 +4319,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     background: linear-gradient(180deg, transparent, #f4f4f6 78%);
   }
 
-  /* assistant 消息: 头像已移除(20261211), 38px 缩进与工具组/探索组共轨 */
-  .msg.assistant { gap: 0; padding-left: 38px; }
+  /* assistant 消息: 头像已移除(20261211), 正文顶格与 Worked 行/摘要行共轨 0 */
+  .msg.assistant { gap: 0; padding-left: 0; }
 
   /* 侧栏极简降噪精修:
    * 1) 顶部去框化: 新建任务/搜索统一为无框轻量行, 快捷键去框且常态隐藏(悬停才现), 顶部仅保留分段槽一个容器
@@ -4927,7 +4927,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
    * 轮次结束后将思考行/工具组/中间过渡说明折叠为单行「已探索 N 步 · 耗时 ›」
    * ============================================================ */
   .explore-group {
-    margin: 0 0 calc(10px * var(--density)) 38px;
+    /* 顶格(20261212 用户反馈 38px 太深): Worked 行/摘要行/assistant 正文共轨 0 */
+    margin: 0 0 calc(10px * var(--density)) 0;
   }
   .explore-group .eg-head {
     /* 第一层头部: 只有「完成了 N 项操作 ▾」; 左缘与组外 assistant 正文对齐 */
@@ -4996,18 +4997,14 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .explore-group .eg-trace {
     margin-top: 6px;
   }
-  /* 对齐基准 = assistant 正文轨(38px, .msg.assistant padding-left):
-   * 轨迹内工具组的 38px 自带缩进恰好落在这条轨上, 保留不动;
-   * 只有嵌套组的 margin 会被探索组的 38px 再叠一层, 故组内思考行等
-   * 无自带缩进的元素补足到正文轨 */
+  /* 轨迹内 Tool call 轻缩进(18px): 与顶格的 Worked/摘要行错落一档,
+   * 不再跟 38px 深轨(用户反馈「不要一起缩进这么多」) */
+  .explore-group .eg-trace .tool-group,
+  .explore-group .eg-trace .tool-row,
+  .explore-group .eg-trace .td-wrap,
   .explore-group .eg-trace .think-row,
   .explore-group .eg-trace .think-live-wrap {
-    margin-left: 38px;
-  }
-  .explore-group .eg-body > .tool-group,
-  .explore-group .eg-body > .think-row,
-  .explore-group .eg-body > .think-live-wrap {
-    margin-left: 0;
+    margin-left: 18px;
   }
   .explore-group .eg-body > .tool-group,
   .explore-group .eg-body > .think-row,
