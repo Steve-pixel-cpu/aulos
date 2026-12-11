@@ -1994,6 +1994,28 @@
 /* 壁纸亮度滑块行 */
 .set-row input[type="range"] { width: 140px; accent-color: var(--accent); cursor: pointer; }
 .set-row input[type="range"]:disabled { opacity: .4; cursor: default; }
+/* 滑轨精修(桌宠大小等): WebKit 默认轨道在浅色主题下是纯黑条——
+ * 换成主题同款渐变填充(accent 已过段 + 中性淡色未过段), 与电台音量条同语言 */
+.set-row input[type="range"] {
+  -webkit-appearance: none; appearance: none;
+  height: 4px; border-radius: 999px;
+  background: linear-gradient(90deg,
+    var(--accent) 0%,
+    var(--accent) var(--val, 100%),
+    color-mix(in srgb, var(--text) 13%, transparent) var(--val, 100%),
+    color-mix(in srgb, var(--text) 13%, transparent) 100%);
+  outline: none;
+}
+.set-row input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .18);
+  cursor: pointer;
+  transition: transform .12s;
+}
+.set-row input[type="range"]:hover::-webkit-slider-thumb,
+.set-row input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
 .bg-bright-val {
   font-size: calc(12px * var(--fs-ui)); color: var(--text-3);
   width: 26px; text-align: right; font-variant-numeric: tabular-nums;

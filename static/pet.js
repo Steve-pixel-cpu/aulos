@@ -1097,9 +1097,13 @@
       const cur = clampScale(pref().scale);
       sizeInput.value = String(Math.round(cur * 100));
       $("pet-size-val").textContent = `${Math.round(cur * 100)}%`;
+      sizeInput.style.setProperty("--val",
+        ((sizeInput.value - sizeInput.min) / (sizeInput.max - sizeInput.min) * 100).toFixed(1) + "%");
       sizeInput.addEventListener("input", () => {
         const pct = parseInt(sizeInput.value, 10) || 100;
         $("pet-size-val").textContent = `${pct}%`;
+        sizeInput.style.setProperty("--val",
+          ((pct - sizeInput.min) / (sizeInput.max - sizeInput.min) * 100).toFixed(1) + "%");
         const s = clampScale(pct / 100);
         savePref({ ...pref(), scale: s });
         try { window.aulosDesktopPet?.resizePet?.(s); } catch { }

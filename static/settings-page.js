@@ -579,9 +579,16 @@ function applyBgBrightness() {
   inp.addEventListener("input", () => {
     const v = Math.round(parseFloat(inp.value));
     localStorage.setItem(BG_BRIGHT_KEY, String(v));
+    inp.style.setProperty("--val", ((v - inp.min) / (inp.max - inp.min) * 100).toFixed(1) + "%");
     applyBgBrightness();
   });
   inp.addEventListener("keydown", ev => ev.stopPropagation()); // 别冒泡成全局快捷键
+}
+/* 滑轨填充同步: .set-row range 用 --val 画 accent 已过段(黑条替换, 20261211) */
+{
+  const sync = (el) => el && el.style.setProperty("--val",
+    ((el.value - el.min) / (el.max - el.min) * 100).toFixed(1) + "%");
+  document.querySelectorAll('.set-row input[type="range"]').forEach(sync);
 }
 applyBgBrightness();
 
