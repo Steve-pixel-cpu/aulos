@@ -4997,6 +4997,13 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .explore-group .eg-trace {
     margin-top: 6px;
   }
+  /* 轨迹内的工具组/思考行: 不叠加 38px 组缩进(已嵌在探索组的 38px 里,
+   * 再缩就是双倍——用户反馈 Tool call 缩进太多), 顶到轨迹左缘 */
+  .explore-group .eg-trace .tool-group,
+  .explore-group .eg-trace .think-row,
+  .explore-group .eg-trace .think-live-wrap {
+    margin-left: 0;
+  }
   .explore-group .eg-body > .tool-group,
   .explore-group .eg-body > .think-row,
   .explore-group .eg-body > .think-live-wrap {

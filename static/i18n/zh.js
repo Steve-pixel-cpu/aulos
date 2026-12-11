@@ -359,6 +359,8 @@ window.I18N_STRINGS_ZH = {
   "music.091": "搜歌名 / 歌手，回车搜索",
   "music.092": "<div class=\"mp-empty\">{p0}</div>",
   "music.093": "聊天点播",
+  "music.122": "B站视频只取音轨, 画面不进电台",
+  "music.123": "搜歌名 / 歌手",
   "notify.001": "会话",
   "notify.002": " · 任务完成",
   "notify.003": "出错了: ",

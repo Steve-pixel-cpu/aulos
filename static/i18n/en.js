@@ -368,6 +368,8 @@ window.I18N_STRINGS_EN = {
   "music.091": "Search song / artist, press Enter",
   "music.092": "<div class=\"mp-empty\">{p0}</div>",
   "music.093": "Chat request",
+  "music.122": "Bilibili videos are audio-only in the radio",
+  "music.123": "Search songs / artists",
   "notify.001": "Session",
   "notify.002": "\" · task completed\"",
   "notify.003": "Something went wrong: ",

@@ -974,7 +974,7 @@
     input.value = "";
     syncMusicClear();
     $("music-search-results").innerHTML =
-      t("music.089", { p0: mstate.src === "bili" ? "B站视频只取音轨, 画面不进电台" : "搜歌名 / 歌手" });
+      t("music.089", { p0: mstate.src === "bili" ? t("music.122") : t("music.123") });
     input.focus();
   };
   /* 搜索来源切换: 网易云 / B站。切来源时清空结果, 换 placeholder */
@@ -990,7 +990,7 @@
         ? t("music.090")
         : t("music.091");
       $("music-search-results").innerHTML =
-        t("music.092", { p0: mstate.src === "bili" ? "B站视频只取音轨, 画面不进电台" : "搜歌名 / 歌手" });
+        t("music.092", { p0: mstate.src === "bili" ? t("music.122") : t("music.123") });
     };
   });
   /* ---- 进度条: 拖拽 + 点击 + 键盘 ----
