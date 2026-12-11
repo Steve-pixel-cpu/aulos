@@ -4319,8 +4319,12 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     background: linear-gradient(180deg, transparent, #f4f4f6 78%);
   }
 
-  /* assistant 消息: 头像已移除(20261211), 正文顶格与 Worked 行/摘要行共轨 0 */
+  /* assistant 消息: 头像已移除(20261211), 正文顶格与 Worked 行/摘要行共轨 0;
+   * 探索组轨迹内的正文跟随轨迹轻缩进 18px(与 Tool call 对齐) */
   .msg.assistant { gap: 0; padding-left: 0; }
+  .explore-group .eg-trace .msg.assistant {
+    padding-left: 18px;
+  }
 
   /* 侧栏极简降噪精修:
    * 1) 顶部去框化: 新建任务/搜索统一为无框轻量行, 快捷键去框且常态隐藏(悬停才现), 顶部仅保留分段槽一个容器
