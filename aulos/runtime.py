@@ -1190,6 +1190,7 @@ class ConversationRuntime:
             # 真的全读成功——失败/部分读不能误刷新去重档案的时效。
             self._forget_fingerprint(tool_block.input)
         is_tool_error = False
+        _t0 = time.monotonic()   # 工具执行耗时: 随 result_meta 落盘供回放展示
         try:
             output = self._tool_executor.execute(
                 tool_name=tool_block.name,
@@ -1261,7 +1262,11 @@ class ConversationRuntime:
             tool_block, output, failed=is_tool_error or post_res.denied)
 
         # result_meta 随消息落盘, Web 端历史回放可重建富展示（diff 等）。
-        # 内部 Message/持久化层认识它, API 序列化 (_convert_message) 忽略之。
+        # duration_ms 同理: 工具执行真实耗时, 回放行的耗时小字与探索组头部
+        # 「Worked for X」都靠它（20261212 此前回放无耗时只能落兜底文案）。
+        # 内部 Message/持久化层认识它们, API 序列化 (_convert_message) 忽略之。
+        meta = dict(meta or {})
+        meta.setdefault("duration_ms", int((time.monotonic() - _t0) * 1000))
         return Message.tool_result(
             id = tool_block.id,
             name = tool_block.name,

@@ -1633,7 +1633,8 @@ function renderHistoryMessage(m) {
       const card = run.toolResultIndex[b.id];
       if (card) {
         completeToolCard(card, { output: b.output, is_error: b.is_error,
-                                 denied: false, result_meta: b.result_meta });
+                                 denied: false, result_meta: b.result_meta,
+                                 duration_ms: b.result_meta?.duration_ms });
       } else {
         // 配不上对（旧数据/截断）: 独立卡片兜底
         addToolCard({ id: b.id, name: b.name, input: "(—)",
