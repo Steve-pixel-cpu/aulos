@@ -4951,7 +4951,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .explore-group .eg-body {
     margin-top: 6px;
     padding: 4px 0 4px 12px;
-    border-left: 1.5px solid var(--border-strong);
+    /* 引导线已去(20261211 用户反馈): 线会随嵌套的工具组视觉上"贯穿全组" */
   }
   .explore-group .eg-body > .tool-group,
   .explore-group .eg-body > .think-row,
