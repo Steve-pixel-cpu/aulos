@@ -647,9 +647,10 @@ function formatExploreSummary(stats, toolCount, nodeCount, totalMs, isEn) {
     if (stats.read) parts.push(stats.read === 1 ? "explored a file" : `explored ${stats.read} files`);
     if (stats.edit) parts.push(stats.edit === 1 ? "edited a file" : `edited ${stats.edit} files`);
     if (stats.run) parts.push(stats.run === 1 ? "ran a command" : `ran commands`);
-    if (stats.other) parts.push(`ran tools`);
-    if (parts.length) return parts.join(", ");
-    return nodeCount > 1 ? "explored context" : "explored context";
+    if (stats.other) parts.push("ran tools");
+    // 句首大写(用户反馈)
+    let s = parts.length ? parts.join(", ") : "explored context";
+    return s.charAt(0).toUpperCase() + s.slice(1);
   }
   if (stats.agent) parts.push(`调度了子代理`);
   if (stats.read) parts.push(stats.read === 1 ? "查阅了 1 个文件" : `查阅了 ${stats.read} 个文件`);
