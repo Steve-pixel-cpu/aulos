@@ -797,8 +797,10 @@ function openDiffPanel(diffText, meta) {
   const lines = diffText.split(String.fromCharCode(10));
   let add = 0, del = 0, newPath = "";
   for (const l of lines) {
-    if (l.startsWith("+++") && l.includes("/")) newPath = l.replace(/^\+\+\+\s*/, "");
-    else if (l.startsWith("+")) add++;
+    if (l.startsWith("+++") && l.includes("/")) { newPath = l.replace(/^\+\+\+\s*/, ""); continue; }
+    if (l.startsWith("---")) continue;                    // 旧文件头不计 del(20261211 修复)
+    if (l.startsWith("@@") || l.startsWith("\\")) continue;
+    if (l.startsWith("+")) add++;
     else if (l.startsWith("-")) del++;
   }
   const dispPath = newPath.replace(/^[ab]\//, "");

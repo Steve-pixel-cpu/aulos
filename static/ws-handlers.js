@@ -704,11 +704,16 @@ function renderDiffPanel(row, diffText, meta) {
   if (!diffText || row.dataset.diffDone) return;
   row.dataset.diffDone = "1";
   const lines = diffText.split(String.fromCharCode(10));
-  // 统计增删行数 + 提取文件路径（---/+++ 头行自身不渲染）
+  // 统计增删行数 + 提取文件路径。
+  // 20261211 修复: '--- a/...' 文件头行以 '-' 开头, 上一轮重构删掉了它的
+  // 分支导致恒被计入 del(每卡 +1)——用户看到的 +1 -2 即 1 真删 + 1 头行。
+  // 现在显式分类: 文件头/@@/'\ No newline' 全部跳过。
   let add = 0, del = 0, newPath = "";
   for (const l of lines) {
-    if (l.startsWith("+++") && l.includes("/")) newPath = l.replace(/^\+\+\+\s*/, "");
-    else if (l.startsWith("+")) add++;
+    if (l.startsWith("+++") && l.includes("/")) { newPath = l.replace(/^\+\+\+\s*/, ""); continue; }
+    if (l.startsWith("---")) continue;              // 旧文件头(路径已在 +++ 头)
+    if (l.startsWith("@@") || l.startsWith("\\")) continue;   // hunk 定位/无尾换行标记
+    if (l.startsWith("+")) add++;
     else if (l.startsWith("-")) del++;
   }
   // 展示名: 去 git 风格 b/ 前缀, 只留文件名(完整路径进 title 悬停可见)
