@@ -30,13 +30,15 @@ test("探索过程自动折叠: 最终答复前的工具组、思考行与过渡
   const exp = col.querySelector(".explore-group");
   assert.ok(exp, "生成 .explore-group 折叠容器");
   assert.equal(exp.classList.contains("collapsed"), true, "默认折叠");
-  assert.match(exp.querySelector(".eg-label").textContent, /查阅 1 个文件 · 修改 1 处文件 · 12s/, "按工具类型生成自然分隔的摘要文案");
+  // 参考形态: 头部主行=「工作了 X」耗时 + 下拉箭头; 第二行=灰色动作摘要
+  assert.match(exp.querySelector(".eg-worked-txt").textContent, /^工作了 12s$/, "头部主行显示耗时");
+  assert.match(exp.querySelector(".eg-label").textContent, /查阅了 1 个文件、修改了 1 个文件/, "摘要行按工具类型生成自然短语");
   assert.equal(exp.querySelectorAll(".eg-body > *").length, 3, "思考行 + 过渡说明 + 工具组均收进 .eg-body");
 
-  // 最终答复留在外层且不带 .cont(保留完整头像)
+  // 最终答复留在外层(无头像形态)
   const topAsst = col.querySelectorAll(":scope > .msg.assistant");
   assert.equal(topAsst.length, 1, "外层只保留最终一条助手答复");
-  assert.equal(topAsst[0].classList.contains("cont"), false, "最终答复保留头像");
+  assert.equal(topAsst[0].querySelector(".avatar"), null, "无头像形态");
 
   // 点击头部展开/收起
   exp.querySelector(".eg-head").click();

@@ -592,11 +592,19 @@ function foldTurnExplorations(col) {
     const head = document.createElement("button");
     head.type = "button";
     head.className = "eg-head";
+    // 参考形态(Claude): 头部=「Worked for 1m ▾」耗时行, 摘要为折叠态下的第二行
+    const durTxt = totalMs >= 1000 ? fmtToolDur(totalMs) : (isEn ? "a moment" : "片刻");
     head.innerHTML =
-      '<span class="eg-label"></span>' +
-      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+      '<span class="eg-worked"><span class="eg-worked-txt"></span>' +
+      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>' +
+      '<span class="eg-label"></span>';
+    head.querySelector(".eg-worked-txt").textContent =
+      (isEn ? "Worked for " : "工作了 ") + durTxt;
     head.querySelector(".eg-label").textContent = label;
-    head.onclick = () => wrap.classList.toggle("collapsed");
+    head.onclick = () => {
+      const open = wrap.classList.toggle("collapsed");
+      head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
+    };
 
     const body = document.createElement("div");
     body.className = "eg-body";
@@ -613,29 +621,24 @@ function foldTurnExplorations(col) {
 
 /* 按本轮实际执行的工具组合生成自然简洁的折叠摘要文案(不用生硬的"并"或"&") */
 function formatExploreSummary(stats, toolCount, nodeCount, totalMs, isEn) {
-  const dur = totalMs >= 1000 ? " · " + fmtToolDur(totalMs) : "";
+  // 参考形态(Claude 风格): 灰色摘要行, 动作短语小写顿号连接, 无「步数/耗时」
   const parts = [];
   if (isEn) {
     if (stats.agent) parts.push(`delegated ${stats.agent} agent${stats.agent > 1 ? "s" : ""}`);
-    if (stats.read) parts.push(stats.read === 1 ? "read 1 file" : `read ${stats.read} files`);
-    if (stats.edit) parts.push(stats.edit === 1 ? "edited 1 file" : `edited ${stats.edit} files`);
-    if (stats.run) parts.push(stats.run === 1 ? "ran 1 command" : `ran ${stats.run} commands`);
-    if (stats.other) parts.push(`${stats.other} tool${stats.other > 1 ? "s" : ""}`);
-    if (parts.length) {
-      const joined = parts.join(", ");
-      return joined.charAt(0).toUpperCase() + joined.slice(1) + dur;
-    }
-    return (toolCount > 0 ? `Worked ${toolCount} step${toolCount > 1 ? "s" : ""}` : `Thought process · ${nodeCount} steps`) + dur;
+    if (stats.read) parts.push(stats.read === 1 ? "explored a file" : `explored ${stats.read} files`);
+    if (stats.edit) parts.push(stats.edit === 1 ? "edited a file" : `edited ${stats.edit} files`);
+    if (stats.run) parts.push(stats.run === 1 ? "ran a command" : `ran commands`);
+    if (stats.other) parts.push(`ran tools`);
+    if (parts.length) return parts.join(", ");
+    return nodeCount > 1 ? "explored context" : "explored context";
   }
-
-  if (stats.agent) parts.push(`调度 ${stats.agent} 个子代理`);
-  if (stats.read) parts.push(stats.read === 1 ? "查阅 1 个文件" : `查阅 ${stats.read} 处`);
-  if (stats.edit) parts.push(stats.edit === 1 ? "修改 1 处文件" : `修改 ${stats.edit} 处`);
-  if (stats.run) parts.push(stats.run === 1 ? "执行 1 条命令" : `执行 ${stats.run} 条命令`);
-  if (stats.other) parts.push(parts.length ? `${stats.other} 项操作` : `执行 ${stats.other} 项操作`);
-
-  if (parts.length) return parts.join(" · ") + dur;
-  return (toolCount > 0 ? `已探索 ${toolCount} 步` : `推演梳理 · ${nodeCount} 步`) + dur;
+  if (stats.agent) parts.push(`调度了子代理`);
+  if (stats.read) parts.push(stats.read === 1 ? "查阅了 1 个文件" : `查阅了 ${stats.read} 个文件`);
+  if (stats.edit) parts.push(stats.edit === 1 ? "修改了 1 个文件" : `修改了 ${stats.edit} 个文件`);
+  if (stats.run) parts.push(`执行了命令`);
+  if (stats.other) parts.push(`执行了操作`);
+  if (parts.length) return parts.join("、");
+  return "梳理了上下文";
 }
 
 function describeInput(raw, name) {  // 卡片标题一行摘要: JSON 先取 command/path 等关键字段，失败展示原文
