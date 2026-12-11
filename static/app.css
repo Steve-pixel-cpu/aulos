@@ -1157,6 +1157,19 @@
   .td-add { flex: none; color: var(--ok); font-family: var(--font-mono); }
   .td-del { flex: none; color: var(--err); font-family: var(--font-mono); }
   .td-body { max-height: 340px; overflow: auto; border-top: 1px solid var(--border); }
+  /* diff 入口行: 合并进工具行的纯入口(无展开形态), 点整行开右栏 diff 视图 */
+  .td-wrap.diff-entry {
+    border: none; background: none; border-radius: var(--r-sm);
+    animation: none;
+  }
+  .td-wrap.diff-entry .td-head {
+    padding: 3px 8px; border-radius: var(--r-sm);
+  }
+  .td-wrap.diff-entry .td-open {
+    flex: none; color: var(--text-3); font-size: 13px;
+    transition: color .12s;
+  }
+  .td-wrap.diff-entry .td-head:hover .td-open { color: var(--text); }
   /* 默认展开(.open): body 常显; 折叠态 JS 切 body.hidden + 去掉 .open */
   .td-wrap.open .td-body[hidden] { display: none; }
   .td-wrap.open .td-body:not([hidden]) { display: block; }

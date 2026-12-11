@@ -697,16 +697,16 @@ function addToolCard({ id, name, input, result }, col) {
 
 /* ---------- diff 展示: write_file 结果卡的统一 diff 面板 ----------
  * 服务端在 tool_result 事件/历史回放里带 result_meta.diff（unified diff）。
- * 20261210 重构: 原样渲染的 ---/+++/@@ 头是噪音(用户反馈"看不懂的符号"),
- * 解析后头部只留 文件名 + 增删统计, 正文只渲染 ±/上下文行; 默认展开。 */
+ * 20261210 重构: 原样渲染的 ---/+++/@@ 头是噪音(用户反馈"看不懂的符号")。
+ * 20261210 二次收敛: 卡片合并进工具行——不再是独立面板/无展开形态,
+ * 整行就是一个入口, 点击在右侧栏打开完整 diff 视图(openDiffPanel)。 */
 function renderDiffPanel(row, diffText, meta) {
   if (!diffText || row.querySelector(".td-wrap")) return;
   const lines = diffText.split(String.fromCharCode(10));
-  // 统计增删行数 + 提取文件路径（---/+++ 头行自身不渲染进正文）
+  // 统计增删行数 + 提取文件路径（---/+++ 头行自身不渲染）
   let add = 0, del = 0, newPath = "";
   for (const l of lines) {
     if (l.startsWith("+++") && l.includes("/")) newPath = l.replace(/^\+\+\+\s*/, "");
-    else if (l.startsWith("---") && l.includes("/")) { /* old path 不展示 */ }
     else if (l.startsWith("+")) add++;
     else if (l.startsWith("-")) del++;
   }
@@ -714,46 +714,22 @@ function renderDiffPanel(row, diffText, meta) {
   const dispPath = newPath.replace(/^[ab]\//, "");
   const fName = dispPath.split(/[\\/]/).pop() || (meta && meta.created ? t("ws_handlers.029") : t("ws_handlers.030"));
   const wrap = document.createElement("div");
-  wrap.className = "td-wrap open";
+  wrap.className = "td-wrap diff-entry";
   const head = document.createElement("button");
   head.type = "button";
   head.className = "td-head";
-  head.title = dispPath || "";
+  head.title = (dispPath || "") + " — 点击在右侧查看变更";
   head.innerHTML =
-    '<span class="td-caret">▾</span>' +
     '<span class="td-file"></span>' +
-    '<span class="td-add">+' + add + '</span><span class="td-del">-' + del + '</span>';
+    '<span class="td-add">+' + add + '</span><span class="td-del">-' + del + '</span>' +
+    '<span class="td-open">›</span>';
   head.querySelector(".td-file").textContent = fName;
-  const body = document.createElement("div");
-  body.className = "td-body";
-  const table = document.createElement("div");
-  table.className = "td-table";
-  for (const l of lines) {
-    // 噪音行不渲染: ---/+++ 文件头(已在头部展示)与 @@ hunk 定位(内部细节)
-    if (l.startsWith("---") || l.startsWith("+++") || l.startsWith("@@")) continue;
-    let cls = "ctx";
-    if (l.startsWith("+")) cls = "add";
-    else if (l.startsWith("-")) cls = "del";
-    const ln = document.createElement("div");
-    ln.className = "td-line " + cls;
-    ln.textContent = l.length ? l : " ";
-    table.appendChild(ln);
-  }
-  body.appendChild(table);
   head.onclick = () => {
-    // 点文件名区: 在右侧栏打开完整 diff 视图; 点 ▸/▾ 图标: 原地折叠展开
+    // 整行唯一动作: 右侧栏打开完整 diff 视图(无内嵌展开形态)
     if (window.openDiffPanel) window.openDiffPanel(diffText, meta);
   };
-  const caret = head.querySelector(".td-caret");
-  caret.onclick = (ev) => {
-    ev.stopPropagation();
-    body.hidden = !body.hidden;
-    caret.textContent = body.hidden ? "▸" : "▾";
-    wrap.classList.toggle("open", !body.hidden);
-  };
   wrap.appendChild(head);
-  wrap.appendChild(body);
-  row.insertAdjacentElement("afterend", wrap);   // 面板独立于工具行, 不挤一行式布局
+  row.insertAdjacentElement("afterend", wrap);   // 紧跟工具行下方, 同组缩进
 }
 
 function setToolState(row, kind) {
