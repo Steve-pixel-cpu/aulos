@@ -1022,7 +1022,6 @@
    * 运行中保持展开（头部脉冲"运行中…"）, 轮次结束由 JS 收起为大分组。 */
   .tool-group {
     margin: 2px 0 calc(10px * var(--density)) 38px;
-    border-left: 2px solid transparent;   /* 竖轨已去(20261211), 保留宽度占位不动缩进 */
     animation: msg-in .22s ease;
   }
   .tool-group .tg-head {
@@ -3672,14 +3671,16 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     background: transparent;
     color: var(--text-3);
   }
-  /* 状态点: 取代「· 」前缀, ok/bad/run 三态更醒目 */
+  /* 状态点: ok 态不显示(成功是常态, 绿点也是噪音——用户反馈去掉);
+   * bad/run 三态保留 */
   .tool-row .tstate::before {
     content: ""; display: inline-block;
     width: 6px; height: 6px; border-radius: 50%;
     margin-right: 5px; vertical-align: 1px;
     background: currentColor;
   }
-  .tool-row .tstate.ok { color: var(--ok); }
+  .tool-row .tstate.ok { font-size: 0; }
+  .tool-row .tstate.ok::before { display: none; }
   .tool-row .tstate.bad { color: var(--warn); }
 
   /* ---------- ② 强调色收敛: 用户气泡走清透微染, 发送键走克制微阴影 ---------- */

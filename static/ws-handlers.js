@@ -232,6 +232,7 @@ function toolMeta(name) {
     const labels = {
       bash: t("ws_handlers.002"), powershell: t("ws_handlers.003"),
       read_file: t("ws_handlers.004"), write_file: t("ws_handlers.005"),
+      edit_file: t("ws_handlers.122"),
       present_plan: t("ws_handlers.006"), todo: t("ws_handlers.007"),
       grep: t("ws_handlers.008"), glob: t("ws_handlers.009"),
       agent_tool: t("ws_handlers.010"), agent_status: t("ws_handlers.011"),
