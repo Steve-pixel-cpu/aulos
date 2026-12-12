@@ -119,21 +119,23 @@ test("归档视图点恢复钮: POST archive archived=false, 行回主列表", a
   assert.ok(listHtml(w).includes(">b<"), "恢复后应回到主列表");
 });
 
-test("setArchiveView: tab-archive 高亮与 archive-mode 类随开关切换", async () => {
-  const w = await bootWith([sess("a")], []);
+/* 归档入口已从顶部 tab 改为侧栏菜单项 #btn-archive（无 archive-mode 类） */
+test("setArchiveView: 侧栏归档入口高亮与列表过滤随开关切换", async () => {
+  const w = await bootWith([sess("a"), sess("b", { archived: true })], []);
   w.setArchiveView(true);
-  assert.ok(w.document.getElementById("tab-archive").classList.contains("on"));
-  assert.ok(w.document.getElementById("side-tabs-row").classList.contains("archive-mode"));
+  assert.ok(w.document.getElementById("btn-archive").classList.contains("on"));
+  assert.ok(listHtml(w).includes(">b<"), "归档视图显示已归档会话");
+  assert.ok(!listHtml(w).includes(">a<"), "归档视图隐藏未归档会话");
   w.setArchiveView(false);
-  assert.ok(!w.document.getElementById("tab-archive").classList.contains("on"));
-  assert.ok(!w.document.getElementById("side-tabs-row").classList.contains("archive-mode"));
+  assert.ok(!w.document.getElementById("btn-archive").classList.contains("on"));
+  assert.ok(listHtml(w).includes(">a<"), "退出归档视图回到主列表");
 });
 
 test("Esc 退出归档视图", async () => {
-  const w = await bootWith([sess("a")], []);
+  const w = await bootWith([sess("b", { archived: true })], []);
   w.setArchiveView(true);
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape" }));
-  assert.ok(!w.document.getElementById("side-tabs-row").classList.contains("archive-mode"),
+  assert.ok(!w.document.getElementById("btn-archive").classList.contains("on"),
     "Esc 后应退出归档视图");
 });
 

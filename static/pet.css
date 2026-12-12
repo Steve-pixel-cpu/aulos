@@ -208,9 +208,10 @@
   transition: border-color .15s, background .15s;
 }
 .pet-item:hover { background: var(--hover); border-color: var(--border-strong); }
+/* 选中态: 中性描边 + 浅底(不再染强调色), 对勾圆钮用文字色实心 */
 .pet-item.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
 }
 
 .pet-item-thumb {
@@ -261,10 +262,6 @@
   border-radius: 999px;
   padding: 2px 8px;
 }
-.pet-item.on .pet-item-badge {
-  color: var(--accent);
-  border-color: var(--accent-border);
-}
 /* 选中态的圆形对勾 */
 .pet-item-check {
   flex: none;
@@ -279,9 +276,9 @@
   transition: background .15s, border-color .15s, color .15s;
 }
 .pet-item.on .pet-item-check {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
 }
 
 .pet-list-empty {

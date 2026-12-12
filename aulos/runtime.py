@@ -294,12 +294,8 @@ MICROCOMPACT_MIN_CHARS = 1_000      # 太短的结果不值得清（省不了几
 MICROCOMPACT_PLACEHOLDER = "[Old tool result content cleared]"
 # 可清除白名单: 高产出、可复现（重跑命令/重读文件即可拿回）。todo/plan/
 # agent 等低产出或不可复现的结果不动。
-# web_search/web_fetch 严格说重跑不保证一致（网络快照漂移）, 不满足
-# "可复现"前提——但清除前会尽力落盘（_microcompact_view）, 至少可找回,
-# 故保留在名单内。
 MICROCOMPACT_COMPACTABLE_TOOLS = frozenset({
     "read_file", "grep", "glob", "bash", "powershell",
-    "web_search", "web_fetch",
 })
 
 # --- 压缩后文件重注入（借鉴 Claude Code post-compact restore）---

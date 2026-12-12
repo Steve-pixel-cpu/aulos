@@ -47,7 +47,6 @@ from aulos.tools import (ToolRegistry, bash_tool, edit_file_tool, glob_tool,
                    grep_tool, read_tool, set_tool_result_char_limit,
                    write_tool, present_plan_tool, powershell_tool,
                    task_output_tool, task_stop_tool, todo_tool,
-                   web_fetch_tool, web_search_tool,
                    git_bash_unavailable_reason)
 from aulos.agent_tools import AGENT_TOOL_SPECS, get_orchestrator, register_agent_tools
 from aulos.browser_tools import BROWSER_TOOL_SPECS, register_browser_tools
@@ -424,8 +423,7 @@ glob_spec = {
     },
 }
 
-from aulos.tools import (todo_spec as _todo_spec,     # noqa: E402  (spec 与实现同源)
-                   web_fetch_spec, web_search_spec)
+from aulos.tools import todo_spec as _todo_spec   # noqa: E402  (spec 与实现同源)
 
 # PowerShell 兜底外壳只在 Windows 存在 (mac/Linux 上 pwsh/powershell 均无,
 # 模型调用必然 FileNotFoundError 白烧一轮) —— 不注册, 工具清单保持全可用
@@ -433,8 +431,7 @@ _ON_WINDOWS = platform.system() == "Windows"
 
 _TOOLS_BASE = [bash_spec, read_file_spec, write_file_spec, edit_file_spec,
                grep_spec, glob_spec, task_output_spec, task_stop_spec,
-               present_plan_spec, _todo_spec,
-               web_search_spec, web_fetch_spec, MUSIC_PLAY_SPEC]
+               present_plan_spec, _todo_spec, MUSIC_PLAY_SPEC]
 
 TOOLS = (_TOOLS_BASE + [powershell_spec] if _ON_WINDOWS else _TOOLS_BASE) \
     + MEMORY_TOOL_SPECS + BROWSER_TOOL_SPECS + AGENT_TOOL_SPECS
@@ -1320,8 +1317,6 @@ TOOL_REQUIREMENTS = {
     "grep": READ_ONLY_MODE,             # 纯只读搜索
     "glob": READ_ONLY_MODE,             # 纯只读列文件
     "todo": READ_ONLY_MODE,             # 会话任务清单（只写 ~/.aulos/todos/ 元数据）
-    "web_search": READ_ONLY_MODE,       # 免 key 网页搜索, 纯只读
-    "web_fetch": READ_ONLY_MODE,        # 抓 URL 提取正文, 不落盘
     "skill_read": READ_ONLY_MODE,       # 读已装技能目录内文件, 只读且限技能目录
     "browser_navigate": READ_ONLY_MODE,  # 打开页面（不写本地, 副作用在被测站）
     "browser_snapshot": READ_ONLY_MODE,  # 读页面结构/文本
@@ -1368,8 +1363,6 @@ def build_registry(mcp_servers: Optional[list] = None,
         name="todo", handler=todo_tool).register(
         name="grep", handler=grep_tool).register(
         name="glob", handler=glob_tool).register(
-        name="web_search", handler=web_search_tool).register(
-        name="web_fetch", handler=web_fetch_tool).register(
         name="music_play", handler=music_play_tool).register(
         name="memory_write", handler=memory_write_tool).register(
         name="memory_update", handler=memory_update_tool).register(

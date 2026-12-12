@@ -45,7 +45,16 @@ const langDd = makeDropdown($("sel-lang"), {
   items: LANG_ITEMS, value: "zh",   // 真值由 loadSettings 回显（异步 fetch 后）
   onChange: async v => {
     const s = await saveSettings({ language: v });  // 失败: toast+回显真值
-    if (s && s.language) applyLanguageHot(s.language);   // 热切换, 不 reload
+    if (s && s.language) applyLanguageHot(s.language); {   // 热切换, 不 reload
+      // 弹窗开着时同步刷新头部大标题与已渲染的动态文案（记忆卡分类胶囊等）
+      const m = $("settings-modal");
+      if (m.classList.contains("open")) {
+        const cur = m.querySelector(".nav-item.on") || m.querySelector(".nav-item");
+        if (cur) syncSettingsSection(cur);
+        const memList = $("mem-list");
+        if (typeof loadMemories === "function" && memList && memList.children.length) loadMemories();
+      }
+    }
   },
 });
 window.__langDd = langDd;   // loadSettings 回显钩子（先例: __zenDd）
@@ -64,7 +73,7 @@ window.__resyncSettingsDropdowns = () => {
   const mtd = [];
   if (typeof modeDd !== "undefined") mtd.push(modeDd);   // app.js 顶栏下拉(词法环境共享)
   if (typeof thinkDd !== "undefined") mtd.push(thinkDd);
-  for (const dd of [...mtd, themeDd, langDd, styleDd, hlDd, densityDd, msgstyleDd, zenDd, soundDd, desktopDd]) {
+  for (const dd of [...mtd, themeDd, langDd, styleDd, hlDd, densityDd, msgstyleDd, zenDd, soundDd, desktopDd, memCatDd]) {
     try { dd.syncLabel ? dd.syncLabel() : dd.setValue(dd.value); } catch (e) { /* 容错: 单个失败不阻塞其余 */ }
   }
 };
@@ -675,34 +684,25 @@ async function loadMcpServers() {
     mcpDirty = false;
   } catch (e) { console.error("加载 MCP 配置失败", e); }
 }
-/* 左栏列表项: 名称 + 连接状态点（绿=已连接, 红=失败, 灰=未连） */
-function buildMcpItem(name) {
-  const item = document.createElement("button");
-  item.type = "button";
-  item.className = "prov-item" + (name === mcpSelected ? " on" : "");
-  item.dataset.id = name;
-  const label = document.createElement("span");
-  label.className = "prov-item-name";
-  label.textContent = name;
-  const dot = document.createElement("i");
-  const st = mcpStatusOf(name)?.status;
-  dot.className = "dot" + (st === "connected" ? " on" : st === "failed" ? " bad" : "");
-  if (st === "failed") {
-    const err = mcpStatusOf(name)?.error || "";
-    dot.title = err;
-    label.title = `${name} — ${err}`;
-  } else {
-    dot.title = st === "connected" ? t("settings_page.043") : t("settings_page.044");
-  }
-  item.append(label, dot);
-  item.onclick = () => {
-    if (mcpSelected === name) return;
-    mcpSelected = name;
-    document.querySelectorAll("#mcp-list .prov-item")
-      .forEach(x => x.classList.toggle("on", x === item));
+/* MCP 服务器选择: 详情卡上方的下拉框（原左栏服务器列表已移除） */
+const mcpDd = makeDropdown($("sel-mcp"), {
+  items: [],
+  value: "",
+  onChange: v => {
+    if (mcpSelected === v) return;
+    mcpSelected = v;
     renderMcpDetail();
-  };
-  return item;
+  },
+});
+/* 下拉选项: 名称 + 连接状态圆点（绿=已连接, 红=失败, 灰=未连接） */
+function mcpOptions() {
+  return Object.keys(mcpCfg.mcpServers).map(name => {
+    const st = mcpStatusOf(name);
+    const status = st?.status;
+    const tip = status === "failed" ? `${name} — ${st.error || ""}` : name;
+    const icon = `<i class="dot${status === "connected" ? " on" : status === "failed" ? " bad" : ""}" title="${escapeHtml(tip)}"></i>`;
+    return { value: name, label: name, icon };
+  });
 }
 /* 单行字段: label + input（存取都走 spec 对象, 变更即标脏） */
 function renderMcpDetail() {
@@ -801,22 +801,23 @@ function renderMcpDetail() {
   const typeField = document.createElement("div");
   typeField.className = "prov-field";
   typeField.innerHTML = t("settings_page.056");
-  const typeSel = document.createElement("select");
-  typeSel.className = "set-input";
-  for (const [val, label] of [
-    ["stdio", t("settings_page.057")],
-    ["http", t("settings_page.058")],
-    ["sse", t("settings_page.059")],
-  ]) {
-    const o = document.createElement("option");
-    o.value = val; o.textContent = label;
-    typeSel.appendChild(o);
-  }
-  typeSel.value = transport;
-  typeSel.addEventListener("change", () => {
-    spec.type = typeSel.value;
-    renderMcpDetail();   // 字段集随类型切换（command/url 二选一）
-    scheduleMcpSave();
+  /* 传输类型下拉: 用应用统一的自定义 dd（原生 select 弹层风格不符） */
+  const typeSel = document.createElement("button");
+  typeSel.type = "button";
+  typeSel.className = "dd set-dd mem-cat-dd prov-field-dd";
+  typeSel.innerHTML = '<span class="dd-label"></span>' + `<span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>`;
+  makeDropdown(typeSel, {
+    items: () => [
+      { value: "stdio", label: t("settings_page.057") },
+      { value: "http", label: t("settings_page.058") },
+      { value: "sse", label: t("settings_page.059") },
+    ],
+    value: transport,
+    onChange: v => {
+      spec.type = v;
+      renderMcpDetail();   // 字段集随类型切换（command/url 二选一）
+      scheduleMcpSave();
+    },
   });
   typeField.appendChild(typeSel);
   grid.appendChild(typeField);
@@ -923,12 +924,10 @@ function renderMcpDetail() {
   wrap.appendChild(card);
 }
 function renderMcpSettings() {
-  const list = $("mcp-list");
-  if (!list) return;
+  if (!$("mcp-detail")) return;
   const names = Object.keys(mcpCfg.mcpServers);
   if (mcpSelected == null || !names.includes(mcpSelected)) mcpSelected = names[0] ?? null;
-  list.innerHTML = "";
-  for (const n of names) list.appendChild(buildMcpItem(n));
+  mcpDd.setItems(mcpOptions(), mcpSelected);
   renderMcpDetail();
 }
 $("btn-add-mcp").onclick = () => {
@@ -963,6 +962,20 @@ $("btn-mcp-reload").onclick = async () => {
   }
 };
 
+/* ============================================================
+ * 视觉归组: 每节里连续的 .set-row 包进同一张 .set-card 圆角卡片
+ * （参考桌面端设置的分块卡片; 动态内容都注入专用容器如 #prov-list,
+ *   不会漏包, 故仅在开场做一次）
+ * ============================================================ */
+document.querySelectorAll("#settings-page .sp-section-body").forEach(body => {
+  let card = null;
+  [...body.children].forEach(el => {
+    if (!el.classList.contains("set-row")) { card = null; return; }
+    if (!card) { card = document.createElement("div"); card.className = "set-card"; el.before(card); }
+    card.appendChild(el);
+  });
+});
+
 function openSettings() {
   themeDd.setValue(themePref());   // 每次打开回显当前值
   $("fs-ui-input").value = String(fsUiPref());
@@ -980,15 +993,18 @@ function openSettings() {
   loadSkills();                                   // 拉取已装技能并渲染
   skillStatus("");                                // 清掉上次的安装状态
   loadMemories();                                 // 拉取记忆并渲染
-  $("sidebar").classList.add("settings-view");
-  $("pane").dataset.view = "settings";
-  syncZenUi();   // 视图切换: 禅模式按钮只在聊天视图显示
+  $("settings-modal").classList.add("open");
+  const cur = document.querySelector("#settings-modal .nav-item.on")
+    || document.querySelector("#settings-modal .nav-item");
+  if (cur) syncSettingsSection(cur);   // 回显当前节 + 标题（语言切换后重取词）
 }
 function closeSettings() {
-  $("sidebar").classList.remove("settings-view");
-  $("pane").dataset.view = "chat";
-  syncZenUi();
+  $("settings-modal").classList.remove("open");
   $("input").focus();
 }
 document.querySelectorAll(".js-open-settings").forEach(b => { b.onclick = openSettings; });
-$("btn-settings-back").onclick = closeSettings;
+$("btn-settings-close").onclick = closeSettings;
+/* 点遮罩空白处关闭（mousedown 判定, 防止从弹窗内拖选到外部时误关） */
+$("settings-modal").addEventListener("mousedown", ev => {
+  if (ev.target === ev.currentTarget) closeSettings();
+});

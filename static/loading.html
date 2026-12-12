@@ -86,7 +86,7 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
     user-select: none;
   }
-  html.dark body { background: #18181c; color: #a0a1ab; }
+  html.dark body { background: #0b0c0f; color: #a0a1ab; }
   /* 云母模式让位(xc-style=fluent-mica 且壳确认成功才挂 html.fluent-mica):
    * 壳侧 DWM 云母已垫底, body 让透明把壁纸采样透上来, 与主界面风格连续 */
   html.fluent-mica body { background: transparent; }
@@ -97,7 +97,7 @@
     border: 2.5px solid #e4e5eb; border-top-color: var(--accent, #3b76e0);
     animation: r 0.85s linear infinite;
   }
-  html.dark .spin { border-color: #2b2b33; border-top-color: var(--accent, #6aa6ff); }
+  html.dark .spin { border-color: #23242b; border-top-color: var(--accent, #6aa6ff); }
   @keyframes r { to { transform: rotate(360deg); } }
   .t1 { font-size: 14.5px; font-weight: 500; color: #1d1d22; }
   html.dark .t1 { color: #ececf1; }
@@ -315,71 +315,25 @@
   #boot-video {
     display: none; position: fixed; inset: 0;
     width: 100%; height: 100%; object-fit: cover;
-    z-index: 1; background: #18181c;
+    z-index: 1; background: #0b0c0f;
   }
   body.custom-anim #boot-video { display: block; }
   body.custom-anim .boot-wrap { visibility: hidden; }
-  html.custom-anim body #titlebar {
-    background: rgb(0 0 0 / .45);
-    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-    border-bottom-color: transparent;
-  }
-  html.custom-anim body #titlebar .tb-name { color: #e7e5e4; }
-  html.custom-anim body #titlebar .tb-btn { color: #d6d3d1; }
-  html.custom-anim body #titlebar .tb-btn:hover { background: rgb(255 255 255 / .12); color: #fff; }
-  html.custom-anim body #titlebar .tb-btn.tb-close:hover { background: #dc2626; color: #fff; }
-
-  /* 自绘标题栏: 与应用内同款（BRIDGE_JS 注入的 html.aulos-desktop 类） */
-  #titlebar {
+  /* 开机页不显示任何标题栏元素: 顶部只留一条不可见拖拽热区
+     （窗口仍可拖动 / 双击最大化, 但无图标、名称、窗口按钮） */
+  html.aulos-desktop body { padding-top: 0; box-sizing: border-box; }
+  #boot-drag {
     display: none; position: fixed; top: 0; left: 0; right: 0;
-    height: 42px; align-items: center; gap: 9px; padding-left: 14px;
-    z-index: 2;
-    background: #151519; border-bottom: 1px solid #2b2b31;
+    height: 42px; z-index: 3;
   }
-  html.aulos-desktop #titlebar { display: flex; }
-  html.aulos-desktop body { padding-top: 42px; box-sizing: border-box; }
+  html.aulos-desktop #boot-drag { display: block; }
   html.aulos-desktop { clip-path: inset(0 round 8px); }
   html.aulos-desktop[data-max="1"] { clip-path: inset(0 round 0); }
-  html:not(.dark) #titlebar { background: #f5f6f8; border-bottom-color: #e8e8ec; }
-  .tb-icon { width: 17px; height: 17px; pointer-events: none; }
-  .tb-name { font-size: 12.5px; font-weight: 600; color: #5f6068; letter-spacing: .2px; flex: 1; }
-  html.dark .tb-name { color: #a0a1ab; }
-  .tb-controls { display: flex; height: 100%; }
-  .tb-btn {
-    width: 46px; border: none; background: none; color: #5f6068;
-    display: flex; align-items: center; justify-content: center; cursor: default;
-    transition: background .1s, color .1s;
-  }
-  .tb-btn:hover { background: #efeff2; color: #44403c; }
-  html.dark .tb-btn:hover { background: #24242a; color: #e7e5e4; }
-  .tb-btn.tb-close:hover { background: #cf3a2c; color: #fff; }
-  html.dark .tb-btn.tb-close:hover { background: #f87171; }
-  /* 云母模式(xc-style=fluent-mica 封面): 与主界面 :root[data-mica] 同款坐裸云母 */
-  html.fluent-mica body #titlebar {
-    background: transparent;
-    -webkit-backdrop-filter: none; backdrop-filter: none;
-    border-bottom-color: rgb(0 0 0 / .08);
-  }
-  html.dark html.fluent-mica body #titlebar { border-bottom-color: rgb(255 255 255 / .1); }
 </style>
 </head>
 <body>
-  <div id="titlebar">
-    <img class="tb-icon" src="icon.png" alt="" draggable="false"
-        onerror="this.onerror=null;this.src='/api/icon?v='+Date.now()">
-    <span class="tb-name">Aulos</span>
-    <div class="tb-controls">
-      <button class="tb-btn" id="tb-min" title="最小化" data-i18n-title="loadpg.t001">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M0.5 5.2h9"/></svg>
-      </button>
-      <button class="tb-btn" id="tb-max" title="最大化" data-i18n-title="loadpg.t002">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="0.7" y="0.7" width="8.6" height="8.6" rx="1"/></svg>
-      </button>
-      <button class="tb-btn tb-close" id="tb-close" title="关闭" data-i18n-title="loadpg.t003">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M0.7 0.7l8.6 8.6M9.3 0.7l-8.6 8.6"/></svg>
-      </button>
-    </div>
-  </div>
+  <!-- 开机页不显示标题栏元素: 仅保留一条不可见的拖拽热区, 窗口仍可移动 -->
+  <div id="boot-drag" aria-hidden="true"></div>
   <video id="boot-video" loop playsinline></video>
   <div class="boot-wrap">
     <div class="boot-emblem" id="boot-emblem">
@@ -468,18 +422,15 @@
     // BRIDGE_JS 注入 aulos-desktop 类; 窗口控制按钮直接走命令
     if (window.__TAURI_INTERNALS__) {
       const inv = c => window.__TAURI_INTERNALS__.invoke(c).catch(() => {});
-      document.getElementById("tb-min").onclick = () => inv("minimize_main");
-      document.getElementById("tb-max").onclick = () => inv("toggle_maximize_main");
-      document.getElementById("tb-close").onclick = () => inv("close_main");
-      const tb = document.getElementById("titlebar");
-      tb.addEventListener("mousedown", e => {
-        if (e.button !== 0 || e.target.closest(".tb-btn")) return;
-        inv("start_drag_main");
-      });
-      tb.addEventListener("dblclick", e => {
-        if (e.target.closest(".tb-btn")) return;
-        inv("toggle_maximize_main");
-      });
+      /* 标题栏已移除: 仅保留不可见热区负责拖拽/双击最大化（无可见元素） */
+      const drag = document.getElementById("boot-drag");
+      if (drag) {
+        drag.addEventListener("mousedown", e => {
+          if (e.button !== 0) return;
+          inv("start_drag_main");
+        });
+        drag.addEventListener("dblclick", () => inv("toggle_maximize_main"));
+      }
     }
   </script>
 <script src="i18n/zh.js?v=20261101b" defer></script>
@@ -494,11 +445,10 @@ document.addEventListener("DOMContentLoaded", () => {
     applyI18n();
   } catch (e) { console.warn("[i18n] page:", e); }
   /* 用户上传的应用图标: 默认展示内联矢量 SVG 动画; 探测到 aulosboot://user-icon
-   * 存在时切换为用户自定义图标并同步替换标题栏图标, 404 保持出厂矢量动画 */
+   * 存在时切换为用户自定义图标, 404 保持出厂矢量动画 */
   try {
     const emblem = document.getElementById("boot-emblem");
     const logoImg = document.querySelector(".boot-logo");
-    const tbImg = document.querySelector(".tb-icon");
     const userUrl = "http://aulosboot.localhost/user-icon";
     const probe = new Image();
     probe.onload = () => {
@@ -506,10 +456,6 @@ document.addEventListener("DOMContentLoaded", () => {
         logoImg.onload = () => emblem.classList.add("has-user-icon");
         logoImg.onerror = () => emblem.classList.remove("has-user-icon");
         logoImg.src = userUrl;
-      }
-      if (tbImg) {
-        tbImg.onerror = function () { tbImg.onerror = null; tbImg.src = "icon.png"; };
-        tbImg.src = userUrl;
       }
     };
     probe.onerror = null;

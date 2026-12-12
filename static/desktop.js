@@ -573,7 +573,7 @@ if (DESKTOP) {
 initAboutSection();
 // 设置页首次进入关于节时同步一次状态（poller 之外的静态场景）
 document.addEventListener("click", e => {
-  const item = e.target.closest?.("#side-settings .nav-item[data-section='about']");
+  const item = e.target.closest?.("#settings-modal .nav-item[data-section='about']");
   if (!item) return;
   if (isUpdateReady()) syncAboutStatus(t("desktop.053"));
   else if (UPD.info?.hasUpdate) syncAboutStatus(t("desktop.054", { p0: UPD.info.version }));

@@ -60,7 +60,7 @@ test("无云母偏好: 页面保持实底, 不透(默认路径)", () => {
   assert.ok(!de.classList.contains("fluent-mica"), "不得挂云母让位类");
   assert.ok(!de.classList.contains("data-mica"), "不得挂 data-mica");
   assert.match(CSS_RULE, /background:\s*#fcfcfd/, "浅色实底规则存在(对齐 app.css --bg)");
-  assert.match(CSS_RULE, /html\.dark body\s*\{[^}]*background:\s*#18181c/, "深色实底规则存在(对齐 app.css --bg)");
+  assert.match(CSS_RULE, /html\.dark body\s*\{[^}]*background:\s*#0b0c0f/, "深色实底规则存在(开机页底色)");
 });
 
 test("默认开机动画包含矢量双管声波 SVG 演绎且无色带背景光晕圈", () => {
@@ -113,41 +113,11 @@ test("让位规则存在: html.fluent-mica body → transparent(确认制生效�
   assert.ok(m, "html.fluent-mica body 规则存在");
 });
 
-/* ---------- 开机页自绘标题栏与主界面(app.css)同款语义回归守卫 ---------- */
+/* 开机页标题栏已移除（用户要求开机页不显示顶部元素）: 仅保留不可见拖拽热区。 */
 
-// 提取选择器规则体(与 css-guard.test.js 同法; 行首锚避免误命中
-// "html.custom-anim body #titlebar" 等含子串的选择器, 匹配多行规则)
-function ruleBody(sel) {
-  const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp("(?:^|\\n)\\s*" + esc + "\\s*\\{");
-  const m = re.exec(CSS_RULE);
-  assert.ok(m, `规则必须存在: ${sel}`);
-  const close = CSS_RULE.indexOf("}", m.index + m[0].length);
-  return CSS_RULE.slice(m.index + m[0].length, close);
-}
-
-test("标题栏实底背景: 与主界面 --bg-side/--border 同值(浅/深)", () => {
-  // 默认深色实底 = --bg-side 深 / --border 深
-  assert.match(ruleBody("#titlebar"), /background:\s*#151519/, "深色默认实底");
-  assert.match(ruleBody("#titlebar"), /border-bottom:\s*1px solid #2b2b31/, "深色默认分隔线");
-  // 浅色覆盖 = --bg-side 浅 / --border 浅
-  assert.match(ruleBody("html:not(.dark) #titlebar"), /background:\s*#f5f6f8/, "浅色实底");
-  assert.match(ruleBody("html:not(.dark) #titlebar"), /border-bottom-color:\s*#e8e8ec/, "浅色分隔线");
-});
-
-test("标题栏文字/悬停/关闭色: 与主界面令牌同值", () => {
-  assert.match(ruleBody(".tb-name"), /color:\s*#5f6068/, ".tb-name 浅色 = --text-2");
-  assert.match(ruleBody("html.dark .tb-name"), /color:\s*#a0a1ab/, ".tb-name 深色 = --text-2");
-  assert.match(ruleBody(".tb-btn"), /color:\s*#5f6068/, ".tb-btn 浅色 = --text-2");
-  assert.match(ruleBody(".tb-btn:hover"), /background:\s*#efeff2/, "hover 浅 = --hover");
-  assert.match(ruleBody("html.dark .tb-btn:hover"), /background:\s*#24242a/, "hover 深 = --hover");
-  assert.match(ruleBody(".tb-btn.tb-close:hover"), /background:\s*#cf3a2c/, "close hover 浅 = --err");
-  assert.match(ruleBody("html.dark .tb-btn.tb-close:hover"), /background:\s*#f87171/, "close hover 深 = --err");
-});
-
-test("云母模式: 标题栏坐裸云母(与主界面 :root[data-mica] 同款)", () => {
-  const m = /html\.fluent-mica body #titlebar\s*\{([^}]*)\}/.exec(CSS_RULE);
-  assert.ok(m, "云母覆盖规则存在");
-  assert.match(m[1], /background:\s*transparent/, "坐裸云母: 背景透明(DWM 采样垫底)");
-  assert.match(m[1], /backdrop-filter:\s*none/, "云母下撤掉模糊(与主界面同)");
+test("开机页不再渲染标题栏: 无 #titlebar 标记, 仅有不可见拖拽热区", () => {
+  assert.ok(!/id="titlebar"/.test(HTML), "标题栏标记应已移除");
+  assert.ok(!/\.tb-btn\s*\{/.test(CSS_RULE), "窗口按钮样式应已移除");
+  assert.match(CSS_RULE, /#boot-drag\s*\{[^}]*position:\s*fixed/, "拖拽热区规则存在");
+  assert.match(CSS_RULE, /html\.aulos-desktop #boot-drag\s*\{\s*display:\s*block/, "壳内才启用热区");
 });

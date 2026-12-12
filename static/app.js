@@ -11,7 +11,7 @@ const DESKTOP = window.aulosDesktop
 if (!DESKTOP) {
   document.documentElement.innerHTML =
     '<head><meta charset="UTF-8"><title>Aulos</title></head>' +
-    '<body style="margin:0;background:#18181c">' +
+    '<body style="margin:0;background:#0b0c0f">' +
     '<div style="height:100vh;display:flex;flex-direction:column;gap:10px;' +
     'align-items:center;justify-content:center;font-family:system-ui,' +
     '"Microsoft YaHei",sans-serif;color:#a0a1ab;font-size:15px">' +
@@ -1642,7 +1642,8 @@ function renderHistoryMessage(m) {
         // 配不上对（旧数据/截断）: 独立卡片兜底
         addToolCard({ id: b.id, name: b.name, input: "(—)",
                       result: { output: b.output, is_error: b.is_error,
-                                denied: false, result_meta: b.result_meta } });
+                                denied: false, result_meta: b.result_meta,
+                                duration_ms: b.result_meta?.duration_ms } });
       }
     }
   }
@@ -2100,6 +2101,7 @@ window.applyLanguageHot = function (v) {
   try { renderSessionList(); } catch (e) {}
   try { syncBrowserVisibilityControls(); renderUtilityStatus(); renderWorkerStatus(); } catch (e) {}
   try { if (typeof renderProviderSettings === "function") renderProviderSettings(); } catch (e) {}
+  try { if (typeof renderMcpSettings === "function") renderMcpSettings(); } catch (e) {}
   try { if (typeof window.__mmRebuild === "function") window.__mmRebuild(); } catch (e) {}
   // 消息区: 空闲时重拉历史让工具卡等标签换语言; 忙碌时不打扰流式 DOM
   const run = state.runs && state.runs[state.sessionId];
@@ -2151,26 +2153,23 @@ let provSelectedId = null;
 function provById(id) {
   return (state.providerCfg?.providers || []).find(p => p.id === id);
 }
-/* 左栏列表项: 名称 + 启用状态圆点（绿=启用, 灰=停用） */
-function buildProvItem(p) {
-  const item = document.createElement("button");
-  item.type = "button";
-  item.className = "prov-item" + (p.id === provSelectedId ? " on" : "");
-  item.dataset.id = p.id;
-  const name = document.createElement("span");
-  name.className = "prov-item-name";
-  name.textContent = p.name || t("app.079");
-  const dot = document.createElement("i");
-  dot.className = "dot" + (p.enabled !== false ? " on" : "");
-  item.append(name, dot);
-  item.onclick = () => {
-    if (provSelectedId === p.id) return;
-    provSelectedId = p.id;
-    document.querySelectorAll("#prov-list .prov-item")
-      .forEach(x => x.classList.toggle("on", x === item));
+/* 供应商选择: 模型表格上方的下拉框（原左栏列表已移除） */
+const provDd = makeDropdown($("sel-provider"), {
+  items: [],
+  value: "",
+  onChange: v => {
+    if (provSelectedId === v) return;
+    provSelectedId = v;
     renderProvDetail();
-  };
-  return item;
+  },
+});
+/* 下拉选项: 名称 + 启用状态圆点（绿=启用, 灰=停用） */
+function provOptions() {
+  return (state.providerCfg?.providers || []).map(p => ({
+    value: p.id,
+    label: p.name || t("app.079"),
+    icon: `<i class="dot${p.enabled !== false ? " on" : ""}"></i>`,
+  }));
 }
 /* 右侧详情: 无选中时给空态提示 */
 function renderProvDetail() {
@@ -2188,21 +2187,16 @@ function renderProvDetail() {
   wrap.appendChild(buildProviderCard(p));
 }
 function renderProviderSettings() {
-  const list = $("prov-list");
-  if (!list) return;
+  if (!$("prov-detail")) return;
   const ps = state.providerCfg?.providers || [];
   // 选中项校验: 空或已被删除时回退到第一个供应商
   if (!ps.some(p => p.id === provSelectedId)) provSelectedId = ps[0]?.id ?? null;
-  list.innerHTML = "";
-  for (const p of ps) list.appendChild(buildProvItem(p));
+  provDd.setItems(provOptions(), provSelectedId);
   renderProvDetail();
 }
-/* 左栏单项就地同步（名称/圆点）, 不重绘整栏以免打断输入焦点 */
-function syncProvItem(p) {
-  const item = document.querySelector(`#prov-list .prov-item[data-id="${CSS.escape(p.id)}"]`);
-  if (!item) return;
-  item.querySelector(".prov-item-name").textContent = p.name || t("app.081");
-  item.querySelector(".dot").classList.toggle("on", p.enabled !== false);
+/* 名称/启用状态就地同步到下拉（不重绘详情卡, 避免打断输入焦点） */
+function syncProvOption() {
+  provDd.setItems(provOptions(), provSelectedId);
 }
 function buildProviderCard(p) {
   const card = document.createElement("div");
@@ -2215,13 +2209,13 @@ function buildProviderCard(p) {
   name.className = "prov-name";
   name.value = p.name || "";
   name.placeholder = t("app.082");
-  name.addEventListener("input", () => { p.name = name.value; syncProvItem(p); scheduleProvSave(); });
+  name.addEventListener("input", () => { p.name = name.value; syncProvOption(); scheduleProvSave(); });
   const en = document.createElement("label");
   en.className = "prov-switch";
   const enBox = document.createElement("input");
   enBox.type = "checkbox";
   enBox.checked = p.enabled !== false;
-  enBox.addEventListener("change", () => { p.enabled = enBox.checked; syncProvItem(p); scheduleProvSave(); });
+  enBox.addEventListener("change", () => { p.enabled = enBox.checked; syncProvOption(); scheduleProvSave(); });
   const track = document.createElement("i");
   track.className = "track";
   en.append(enBox, track, document.createTextNode(t("app.083")));
@@ -2264,23 +2258,23 @@ function buildProviderCard(p) {
   const protoField = document.createElement("div");
   protoField.className = "prov-field";
   protoField.innerHTML = t("app.088");
-  const proto = document.createElement("select");
-  proto.className = "set-input";
+  /* 协议下拉: 用应用统一的自定义 dd（原生 select 的系统弹层与整体风格不符） */
+  const proto = document.createElement("button");
+  proto.type = "button";
+  proto.className = "dd set-dd mem-cat-dd prov-field-dd";
   proto.title = t("app.089");
-  for (const [val, label] of [
-    ["anthropic", t("app.090")],
-    ["openai", t("app.091")],
-  ]) {
-    const opt = document.createElement("option");
-    opt.value = val;
-    opt.textContent = label;
-    proto.appendChild(opt);
-  }
-  proto.value = p.protocol || "anthropic";
-  proto.addEventListener("change", () => {
-    p.protocol = proto.value;
-    url.placeholder = URL_HINTS[proto.value] || "https://...";
-    scheduleProvSave();
+  proto.innerHTML = '<span class="dd-label"></span>' + `<span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>`;
+  makeDropdown(proto, {
+    items: () => [
+      { value: "anthropic", label: t("app.090") },
+      { value: "openai", label: t("app.091") },
+    ],
+    value: p.protocol || "anthropic",
+    onChange: v => {
+      p.protocol = v;
+      url.placeholder = URL_HINTS[v] || "https://...";
+      scheduleProvSave();
+    },
   });
   protoField.appendChild(proto);
   const keyField = document.createElement("div");
@@ -2826,9 +2820,12 @@ function renderUtilityStatus() {
   const el = $("ut-status");
   if (!s || !el) return;
   el.classList.remove("err");
-  if (!s.provider) el.textContent = t("app.122");
-  else if (s.valid) el.textContent = t("app.123", { p0: s.effective_model || s.model || t("app.fallbackmodel") });
-  else { el.textContent = t("app.124"); el.classList.add("err"); }
+  /* 说明性文案（"当前使用…/未选择…"）不再展示; 仅配置异常时提示 */
+  if (s.provider && !s.valid) {
+    el.textContent = t("app.124"); el.classList.add("err"); el.style.display = "";
+  } else {
+    el.textContent = ""; el.style.display = "none";
+  }
 }
 let utSaveTimer = null;
 function scheduleUtilitySave() {
@@ -2853,7 +2850,7 @@ async function saveUtilityProvider() {
     renderUtilityStatus();
   } catch (e) {
     const el = $("ut-status");
-    if (el) { el.textContent = t("app.125") + e.message; el.classList.add("err"); }
+    if (el) { el.textContent = t("app.125") + e.message; el.classList.add("err"); el.style.display = ""; }
   }
 }
 {
@@ -2903,9 +2900,12 @@ function renderWorkerStatus() {
   const el = $("wk-status");
   if (!s || !el) return;
   el.classList.remove("err");
-  if (!s.provider) el.textContent = t("app.132");
-  else if (s.valid) el.textContent = t("app.133", { p0: s.effective_model || s.model });
-  else { el.textContent = t("app.134"); el.classList.add("err"); }
+  /* 同辅助模型: 只保留异常提示 */
+  if (s.provider && !s.valid) {
+    el.textContent = t("app.134"); el.classList.add("err"); el.style.display = "";
+  } else {
+    el.textContent = ""; el.style.display = "none";
+  }
 }
 let wkSaveTimer = null;
 function scheduleWorkerSave() {
@@ -2930,7 +2930,7 @@ async function saveWorkerProvider() {
     renderWorkerStatus();
   } catch (e) {
     const el = $("wk-status");
-    if (el) { el.textContent = t("app.135") + e.message; el.classList.add("err"); }
+    if (el) { el.textContent = t("app.135") + e.message; el.classList.add("err"); el.style.display = ""; }
   }
 }
 {
@@ -3167,18 +3167,29 @@ $("ob-key").addEventListener("keydown", ev => {
   ev.stopPropagation();
   if (ev.key === "Enter") saveOnboarding();
 });
-/* 设置导航项切换（当前只有"外观"一节, 结构预留多节扩展） */
-document.querySelectorAll("#side-settings .nav-item").forEach(b => {
-  b.onclick = () => {
-    document.querySelectorAll("#side-settings .nav-item")
-      .forEach(x => x.classList.toggle("on", x === b));
-    document.querySelectorAll("#settings-page .sp-section-body").forEach(s => {
-      s.style.display = s.dataset.section === b.dataset.section ? "" : "none";
-    });
-  };
+/* 设置导航项切换: 弹窗左栏切节, 头部大标题跟随节名（参考桌面端设置弹窗） */
+function syncSettingsSection(btn) {
+  document.querySelectorAll("#settings-modal .nav-item")
+    .forEach(x => x.classList.toggle("on", x === btn));
+  document.querySelectorAll("#settings-page .sp-section-body").forEach(s => {
+    s.style.display = s.dataset.section === btn.dataset.section ? "" : "none";
+  });
+  const label = btn.querySelector("span");
+  $("sp-title").textContent = label ? label.textContent : btn.textContent.trim();
+  /* 模型页不显示任何说明性文字（含头部描述）: 按用户要求清空并隐藏 */
+  const descEl = $("sp-desc");
+  if (descEl) {
+    const desc = btn.dataset.section === "models" ? "" : t("settings_page.desc_" + btn.dataset.section);
+    descEl.textContent = desc;
+    descEl.style.display = desc ? "" : "none";
+  }
+}
+document.querySelectorAll("#settings-modal .nav-item").forEach(b => {
+  b.onclick = () => syncSettingsSection(b);
 });
 document.addEventListener("keydown", ev => {
-  if ($("pane").dataset.view !== "settings") return;
+  const m = $("settings-modal");
+  if (!m || !m.classList.contains("open")) return;
   if (ev.key === "Escape") { ev.preventDefault(); closeSettings(); }
 });
 

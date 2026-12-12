@@ -18,26 +18,23 @@
  * ============================================================ */
 async function renderAllowlistSettings() {
   await renderRuleListSettings({
-    listEl: "al-rule-list", url: "/api/settings/allowlist",
-    key: "rules", emptyText: t("settings_extras.001"),
+    listEl: "al-rule-list", url: "/api/settings/allowlist", key: "rules",
   });
 }
 async function renderDenylistSettings() {
   await renderRuleListSettings({
-    listEl: "dl-rule-list", url: "/api/settings/denylist",
-    key: "rules", emptyText: t("settings_extras.002"),
+    listEl: "dl-rule-list", url: "/api/settings/denylist", key: "rules",
   });
 }
 async function renderSensitivePathsSettings() {
   await renderRuleListSettings({
-    listEl: "sp-path-list", url: "/api/settings/sensitive-paths",
-    key: "paths", emptyText: t("settings_extras.003"),
+    listEl: "sp-path-list", url: "/api/settings/sensitive-paths", key: "paths",
   });
 }
 
 /* 通用清单管理器: 白名单/拒绝清单/敏感路径三个分区共用同一交互
  * （GET 拉取渲染, DELETE 按原文移除）。 */
-async function renderRuleListSettings({ listEl, url, key, emptyText }) {
+async function renderRuleListSettings({ listEl, url, key }) {
   const list = $(listEl);
   if (!list) return;
   let items = [];
@@ -46,13 +43,10 @@ async function renderRuleListSettings({ listEl, url, key, emptyText }) {
     if (r.ok) items = (await r.json())[key] || [];
   } catch (e) { /* 服务不可达: 列表留空 */ }
   list.innerHTML = "";
-  if (!items.length) {
-    const empty = document.createElement("div");
-    empty.className = "al-empty";
-    empty.textContent = emptyText;
-    list.appendChild(empty);
-    return;
-  }
+  /* 空清单不显示任何占位提示（用户要求去掉下方长文案）；
+   * 容器同时隐藏, 否则卡化的边框会留下一只空胶囊 */
+  list.style.display = items.length ? "" : "none";
+  if (!items.length) return;
   for (const item of items) {
     const row = document.createElement("div");
     row.className = "al-rule-item";
@@ -71,7 +65,7 @@ async function renderRuleListSettings({ listEl, url, key, emptyText }) {
           body: JSON.stringify({ [key === "paths" ? "path" : "rule"]: item }),
         });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        renderRuleListSettings({ listEl, url, key, emptyText });
+        renderRuleListSettings({ listEl, url, key });
       } catch (e) {
         del.disabled = false;
         toast(t("settings_extras.005") + e.message);
@@ -241,7 +235,10 @@ $("skill-repo-input").addEventListener("keydown", (e) => {
  * 设置页: 记忆（GET/POST /api/memory, PATCH/DELETE /api/memory/{id}）
  * source=user 的条目不会被自动淘汰; agent 条目只在对话流里维护
  * ============================================================ */
-const MEM_CAT_LABEL = { preference: t("settings_extras.021"), fact: t("settings_extras.022"), context: t("settings_extras.023") };
+/* 记忆分类: value → i18n 键。标签在渲染/打开下拉时现取 t(),
+ * 顶层固化 t() 快照会冻结在加载时的语言上（同 THEME_ITEMS 注释的坑） */
+const MEM_CAT_KEYS = { preference: "settings_extras.021", fact: "settings_extras.022", context: "settings_extras.023" };
+const memCatLabel = (cat) => MEM_CAT_KEYS[cat] ? t(MEM_CAT_KEYS[cat]) : (cat || "");
 
 async function loadMemories() {
   const list = $("mem-list");
@@ -292,7 +289,7 @@ async function loadMemories() {
     meta.className = "mem-meta";
     const cat = document.createElement("span");
     cat.className = `mem-cat mem-cat-${m.category || "fact"}`;
-    cat.textContent = MEM_CAT_LABEL[m.category] || m.category;
+    cat.textContent = memCatLabel(m.category || "fact");
     const badge = document.createElement("span");
     badge.className = `mem-src ${m.source === "user" ? "mem-src-user" : "mem-src-agent"}`;
     badge.textContent = m.source === "user" ? t("settings_extras.027") : "Agent";
@@ -333,7 +330,7 @@ async function loadMemories() {
 /* 记忆分类下拉: 用应用统一的 dd 弹层替换原生 select */
 let memCategory = "fact";
 const memCatDd = makeDropdown($("mem-category"), {
-  items: Object.entries(MEM_CAT_LABEL).map(([value, label]) => ({ value, label })),
+  items: () => Object.entries(MEM_CAT_KEYS).map(([value, key]) => ({ value, label: t(key) })),
   value: memCategory,
   onChange(v) { memCategory = v; },
 });

@@ -249,40 +249,6 @@ def _llm_error_status(e: Exception) -> tuple:
     return (False, f"{reason}: {str(e)[:120]}")
 
 
-def _probe_active_provider() -> None:
-    """后台探测 active 供应商连通性并落状态（不抛异常、不阻塞调用方）。
-
-    只在「服务启动 + provider 配置变更」两处触发, 不做周期轮询——
-    探测 = 一次 max_tokens=16 的真实请求, 轮询就是烧 token。
-    起守护线程跑: 装载期无 running loop, asyncio.run 在线程内自建事件
-    循环调 async probe_provider（其内部再 to_thread 跑同步 SDK 调用）。"""
-    def _run():
-        try:
-            if not _provider_ready(_provider_cfg):
-                _set_llm_status(None, t("server.057"))
-                return
-            prov = _active_provider_dict()
-            from aulos.web.server_settings import probe_provider  # noqa: PLC0415
-            # 防循环导入: server_settings 顶层 import server, 只能函数内引
-            res = asyncio.run(probe_provider({
-                "protocol": _protocol_of(prov),
-                "base_url": prov.get("base_url"),
-                "api_key": prov.get("api_key") or "",
-                "model": (_provider_cfg.get("active") or {}).get("model") or "",
-            }))
-            _set_llm_status(res["ok"], res["detail"])
-        except Exception as e:   # 探测自身故障按失败落状态, 不炸调用方
-            _set_llm_status(False, f"{t('server.056')}: {str(e)[:120]}")
-    threading.Thread(target=_run, daemon=True, name="llm-status-probe").start()
-
-
-def _active_provider_dict() -> Optional[dict]:
-    """active 指向的供应商条目（探测所需的协议/地址/key/model 字段）。"""
-    active = _provider_cfg.get("active") or {}
-    return next((p for p in _provider_cfg.get("providers", [])
-                 if p.get("id") == active.get("provider")), None)
-
-
 def _session_provider_dict(web_session) -> Optional[dict]:
     """会话实际生效的供应商条目: 会话级覆盖优先, 无覆盖回落全局 active。
     与 _resolve_client 的回落逻辑同口径——usage 聚合语义(cache_in_input)
@@ -343,15 +309,6 @@ def _apply_provider_config(cfg: dict) -> None:
     # subagent worker 跟随同一份供应商配置: 每次 spawn 时实时读 api_client
     # 的连接信息（apply 在运行期可反复发生, 工厂闭包引用而非快照）
     set_api_config_provider(_subagent_api_config)
-    # 连接指示器: provider 配置变更即后台重探。只在有 running loop 时触发
-    # （= 运行期的设置保存）: 模块装载期与测试直调无 loop, 跳过——启动后的
-    # 首次探测由 startup 钩子补, 测试不因导入 server 而打真网。
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        _probe_active_provider()
     # 全局 active 变更的可见性: "跟随全局"的会话（runtime._model=None,
     # 通常是还没有模型记录的存量会话）从这一刻起实际请求的就是新全局
     # 模型——不发广播, 前端还显示旧回显值, 就是"显示 A 调用 B"
@@ -528,15 +485,6 @@ def _reconcile_orphan_agents() -> None:
 
 
 app.router.add_event_handler("startup", _reconcile_orphan_agents)
-
-
-def _startup_probe_llm() -> None:
-    """启动即后台探测一次 active 供应商: 重启后指示器尽快真实。
-    TestClient 不进 lifespan, 测试不会打真网。"""
-    _probe_active_provider()
-
-
-app.router.add_event_handler("startup", _startup_probe_llm)
 
 
 def _subagent_event_sink(session_id: Optional[str]):
@@ -2662,7 +2610,7 @@ from aulos.web.server_settings import (  # noqa: E402,F401  re-export
     _save_setting, _save_permission_mode,
     api_get_providers, api_get_utility_provider, api_save_utility_provider,
     api_get_worker_provider, api_save_worker_provider,
-    api_save_providers, api_test_provider, api_open_config,
+    api_save_providers, api_open_config,
 )
 from aulos.web.server_policy import (  # noqa: E402,F401  re-export
     _apply_allowlist_to_runtimes, _workspace_roots_for,

@@ -106,7 +106,7 @@
 
 - 内置常用工具：`bash`/`powershell`（跑命令）、`read_file`/`write_file`/
   `edit_file`（读写改文件）、`grep`/`glob`（搜索）、后台任务、`todo`
-  （任务清单）、`web_search`/`web_fetch`（联网搜索与抓网页）；还有一组
+  （任务清单）；还有一组
   Playwright 浏览器工具，能打开真实浏览器点击、输入，实测网页功能
 - MCP 客户端：MCP 是给 AI 接外部工具的标准协议，本项目支持
   `stdio`（本地子进程）/`http`/`sse` 三种接法，接入的工具以

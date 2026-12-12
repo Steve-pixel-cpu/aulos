@@ -577,7 +577,7 @@ function foldTurnExplorations(col) {
         toolCount++;
         const tn = (row.dataset.tool || "").toLowerCase();
         if (tn === "agent_tool" || row.classList.contains("sa-card")) stats.agent++;
-        else if (/^(read_file|list_dir|glob|grep|search|find|web_search|web_fetch|browser_snapshot|browser_console)/.test(tn)) stats.read++;
+        else if (/^(read_file|list_dir|glob|grep|search|find|browser_snapshot|browser_console)/.test(tn)) stats.read++;
         else if (/^(edit_file|write_file|delete_file|create_file|patch)/.test(tn)) stats.edit++;
         else if (/^(bash|powershell|run_command|shell|terminal)/.test(tn)) stats.run++;
         else stats.other++;
@@ -815,13 +815,20 @@ function setToolState(row, kind) {
   }
 }
 
-function completeToolCard(row, { is_error, denied, result_meta, output }) {
-  // 服务端带回的执行耗时(20261212): 存行上供分组头/探索组摘要累计——
-  // duration_ms 在 result_meta 里(顶层没有), 此前解构顶层字段恒 undefined,
-  // 回放行永远没有耗时, 探索组头部只能落「完成 N 项操作」。
-  const duration_ms = result_meta && result_meta.duration_ms;
-  if (typeof duration_ms === "number" && duration_ms > 0) row._ms = duration_ms;
-  row._t0 = 0;   // 有服务端耗时后不再走客户端折算分支
+function completeToolCard(row, { is_error, denied, result_meta, output, duration_ms }) {
+  // 服务端带回的执行耗时(20261212): 存行上供分组头/探索组摘要累计。
+  // 两个来源: 实时 tool_result 事件的顶层 duration_ms(EmittingToolRegistry
+  // 镜像就放顶层), 历史回放的 result_meta.duration_ms(app.js 回放透传到顶层)。
+  // 此前只读 result_meta——实时行恒取不到, 且 _t0 被无条件清零,
+  // 客户端折算兜底也被杀掉 → 「Worked for X」永远不出现(20261212 用户实测)。
+  const dur = (typeof duration_ms === "number" && duration_ms > 0)
+    ? duration_ms
+    : (result_meta && typeof result_meta.duration_ms === "number"
+        ? result_meta.duration_ms : 0);
+  if (dur > 0) {
+    row._ms = dur;
+    row._t0 = 0;   // 有服务端耗时后不再走客户端折算分支
+  }
   // present_plan 特判, 按卡的形态分流:
   //   .plan-card（历史回放计划卡）: 只更新状态徽标（拒绝=已拒, 其余=已批）,
   //     不追加输出面板/不降级——全文重看靠卡片点击（renderHistoryPlanCard）。
@@ -2993,18 +3000,12 @@ function autoGrow(el) {
 $("input").addEventListener("input", () => autoGrow($("input")));
 
 /* ============================================================
- * 侧栏交互: 分组/项目切换 + 搜索 + 快捷键
+ * 侧栏交互: 归档 + 搜索 + 快捷键
+ * （分组/项目切换器已移除: 分组视图弃用, 侧栏恒为项目列表;
+ *   归档入口为侧栏菜单项 btn-archive, 与 New task/Search 同款样式）
  * ============================================================ */
-function setSideTab(tab) {
-  state.sideTab = tab;
-  $("tab-project").classList.toggle("on", tab === "project");
-  $("tab-group").classList.toggle("on", tab === "group");
-  renderSessionList();
-}
-$("tab-project").onclick = () => setSideTab("project");
-$("tab-group").onclick = () => setSideTab("group");
-/* 归档视图开关: 归档态再点即退出（与 X/Esc 等效） */
-$("tab-archive").onclick = () => setArchiveView(!state.archiveView);
+/* 归档视图开关: 归档态再点即退出（与 Esc 等效） */
+$("btn-archive").onclick = () => setArchiveView(!state.archiveView);
 
 function openSearch() {
   $("search-box").classList.add("open");

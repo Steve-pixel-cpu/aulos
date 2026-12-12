@@ -184,11 +184,10 @@ async function deleteAllArchived() {
   }
 }
 
-/* 归档视图开关: 不持久化, 刷新回主列表（X/Esc/再点归档钮都可退出） */
+/* 归档视图开关: 不持久化, 刷新回主列表; 再点归档项/Esc 退出 */
 function setArchiveView(on) {
   state.archiveView = on;
-  $("side-tabs-row").classList.toggle("archive-mode", on);
-  const btn = $("tab-archive");
+  const btn = $("btn-archive");
   if (btn) btn.classList.toggle("on", on);
   renderSessionList();
 }
