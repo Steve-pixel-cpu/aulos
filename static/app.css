@@ -170,6 +170,11 @@
     --active:    rgb(233 233 237 / calc(.50 * var(--bg-surf, 1)));
     --accent-soft: rgb(241 242 244 / calc(.68 * var(--bg-surf, 1)));
   }
+  /* 设置弹窗不吃壁纸透明化(20261212 用户要求): 它是压在聊天内容上的浮层,
+   * 半透明 --bg 会把底下正文直接透进来(--bg 在壁纸模式下 alpha 只有 .60)。
+   * 用同色全 alpha 实底, 卡片(surface .68)叠在实底上观感与无壁纸时一致 */
+  :root[data-bg="1"] #settings-page { background: rgb(10 11 14); }
+  :root[data-theme="light"][data-bg="1"] #settings-page { background: rgb(252 252 253); }
   /* 普通主题 + 壁纸: 侧栏本体降到 88% 不透明度, dock 同步透明跟随,
    * 免得播放条比侧栏更实、在底部显出一截白带 */
   :root[data-bg="1"] #music-dock { background: transparent; }
