@@ -73,73 +73,27 @@ window.__resyncSettingsDropdowns = () => {
   const mtd = [];
   if (typeof modeDd !== "undefined") mtd.push(modeDd);   // app.js 顶栏下拉(词法环境共享)
   if (typeof thinkDd !== "undefined") mtd.push(thinkDd);
-  for (const dd of [...mtd, themeDd, langDd, styleDd, hlDd, densityDd, msgstyleDd, zenDd, soundDd, desktopDd, memCatDd]) {
+  for (const dd of [...mtd, themeDd, langDd, hlDd, densityDd, msgstyleDd, zenDd, soundDd, desktopDd, memCatDd]) {
     try { dd.syncLabel ? dd.syncLabel() : dd.setValue(dd.value); } catch (e) { /* 容错: 单个失败不阻塞其余 */ }
   }
 };
 
-/* ---------- 界面风格: 默认 / Fluent · 系统云母 ---------- */
+/* ---------- 界面风格: 入口已移除(20261212), 只用默认主题 ----------
+ * fluent/云母的 CSS 与壳桥代码保留但不再进入; 这里只负责清掉存量键
+ * (开机页读同一键, 不清会残留) 并确保壳侧云母是关闭状态 */
 const STYLE_KEY = "xc-style";
-function stylePref() {
-  const v = localStorage.getItem(STYLE_KEY);
-  // 老值迁移: 纯 Fluent Design 选项已删, 存过 "fluent" 的自动升级为云母
-  if (v === "fluent") return "fluent-mica";
-  return v === "fluent-mica" ? v : "default";
-}
-function applyStyle() {
-  const de = document.documentElement;
-  // 云母模式复用 fluent 基座(字体/令牌/圆角), 其上再叠 data-mica 让出系统云母
-  if (stylePref() === "fluent-mica") de.dataset.style = "fluent";
-  else delete de.dataset.style;
-}
-/* 云母模式: Tauri 壳 (DWM 命令) 或 Electron 壳 (aulosSetMica 桥) 都可开真
- * 系统云母 (DWM 壁纸采样垫底)。前端只挂 data-mica 标记 + 通知壳; CSS 把
- * 大面积区域转透明让出底层, 内容卡片转实底——Win11 原生应用"实卡坐云母"
- * 的语言。确认制: 壳回传"确实开了"才挂标记——浏览器 / 老系统 / 无壳环境
- * 拿不到确认 → 纯 CSS Fluent 观感, 不残留半透明发白。
- * syncMica 幂等, 深浅主题切换时重申（壳侧明暗要跟随）。 */
+localStorage.removeItem(STYLE_KEY);
 function tauriInvoke(cmd, payload) {
   const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
   if (!inv) return Promise.reject(new Error("no tauri"));
   return inv(cmd, payload);
 }
 function syncMica() {
-  const de = document.documentElement;
-  const want = stylePref() === "fluent-mica";
   const dark = resolvedTheme() === "dark";
-  if (!want) {
-    delete de.dataset.mica;
-    tauriInvoke("set_mica", { on: false, dark }).catch(() => {});
-    if (window.aulosSetMica) window.aulosSetMica(false).catch(() => {});
-    return;
-  }
-  // 确认制: 壳真开成功才挂 data-mica——浏览器/老系统拿不到确认,
-  // 前端保持纯 CSS Fluent(半透明 acrylic), 不会出现"半透明但无云母"的发白态
-  // 两壳互斥(不可能同时存在), 按在场的桥走
-  const confirmP = window.__TAURI_INTERNALS__
-    ? tauriInvoke("set_mica", { on: true, dark }).catch(() => false)
-    : window.aulosSetMica
-      ? window.aulosSetMica(true).catch(() => false)
-      : Promise.resolve(false);
-  confirmP.then((ok) => {
-    if (ok) de.dataset.mica = "1";
-    else delete de.dataset.mica;
-  });
+  delete document.documentElement.dataset.mica;
+  tauriInvoke("set_mica", { on: false, dark }).catch(() => {});
+  if (window.aulosSetMica) window.aulosSetMica(false).catch(() => {});
 }
-const STYLE_ITEMS = () => [
-  { value: "default", label: t("settings_page.005") },
-  { value: "fluent-mica", label: t("settings_page.006") },
-];
-const styleDd = makeDropdown($("sel-style"), {
-  items: STYLE_ITEMS, value: stylePref(),
-  onChange: v => {
-    localStorage.setItem(STYLE_KEY, v);
-    applyStyle();
-    syncMica();
-    if (window.mirrorAppearance) window.mirrorAppearance();
-  },
-});
-applyStyle();
 syncMica();
 
 /* ---------- 代码高亮主题: 默认跟随深浅主题, 或指定一套预设配色 ---------- */

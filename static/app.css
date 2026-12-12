@@ -3930,6 +3930,15 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   :root[data-mica="1"] #settings-page,
   :root[data-mica="1"] #onboarding-page { background: transparent; }
   :root[data-mica="1"] .set-row { background: transparent; }
+  /* 浮层版设置(2026-12): 面板透明后仍有两块实底把云母盖死——
+   * 左导航列实底 --bg-side(与主窗口侧栏的 30% 着色不一致),
+   * 分组卡实底 --surface(容器级, 上面 3932 只透到了 .set-row 自身)。
+   * 与 #sidebar 同一套语言: 导航 30% 着色, 分组卡转"裸云母+边框分层",
+   * 卡内输入框/下拉等控件保持实底(控件对比度不受影响) */
+  :root[data-mica="1"] .sp-nav {
+    background: color-mix(in srgb, var(--bg-side) 30%, transparent);
+  }
+  :root[data-mica="1"] .set-card { background: transparent; }
 
   /* ============================================================
    * 工具分组头部美化 (2026-10-14): 折叠头从"裸文本行"升级为紧凑芯片
