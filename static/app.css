@@ -482,8 +482,7 @@
   .session-item.active { background: var(--active); }
   .session-item.active::before { opacity: 1; }
   .session-item .s-ico { flex: none; color: var(--text-3); display: inline-flex; }
-  .s-ico .s-spin { animation: spin .8s linear infinite; }
-  .session-item.running .s-ico { color: var(--accent); }
+  .s-ico .s-spin { animation: spin .9s linear infinite; }   /* 圆点标线性旋转, 不强调色(20261212) */
   @keyframes spin { to { transform: rotate(360deg); } }
   .session-item .title {
     flex: 1; font-size: calc(13px * var(--fs-ui)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2435,7 +2434,9 @@
 
   /* 轻提示 */
   #toast {
-    position: fixed; left: 50%; bottom: 96px; z-index: 200;
+    /* z-index 950 > 设置弹窗(300)/标题栏(900): 清壁纸等操作的提示在设置
+     * 打开时也要可见(20261212 用户反馈被弹窗挡住)。轻提示置顶合理。 */
+    position: fixed; left: 50%; bottom: 96px; z-index: 950;
     transform: translateX(-50%) translateY(6px);
     background: var(--surface-3);
     background: var(--pop-bg);
@@ -4937,6 +4938,12 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
   .explore-group .eg-worked {
     display: inline-flex; align-items: center; gap: 5px;
     color: var(--text-2);
+  }
+  /* 活折叠组(轮次进行中): 组头加载标 + 跳动秒表; 收口后 .eg-spin 被摘除。
+   * 图标为渐变圆点标(currentColor), 线性连续旋转像流星追赶(20261212) */
+  .explore-group .eg-spin {
+    flex: none;
+    animation: spin .9s linear infinite;
   }
   .explore-group .eg-label {
     color: var(--text-3); font-weight: 400;
