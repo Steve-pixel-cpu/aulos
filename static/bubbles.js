@@ -356,10 +356,13 @@ function removeQueued(qid) {
   renderQueueCards();
 }
 
-function addAssistantBubble(html, raw, col) {
+function addAssistantBubble(html, raw, col, ts) {
   const targetCol = col || msgCol();
   const div = document.createElement("div");
   div.className = "msg assistant";
+  // 落盘时间(历史回放传入): 探索组「Worked for」整轮墙钟的终点锚。
+  // 实时路径不传——折叠收口时用当下时刻当终点。
+  div._ts = ts || null;
   /* 头像已移除(20261211 用户反馈): 聊天流不再渲染 assistant 头像,
    * 正文直接顶格——.cont 连续段落去重逻辑随之作废 */
   const b = document.createElement("div");
