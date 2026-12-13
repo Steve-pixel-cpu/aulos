@@ -41,10 +41,11 @@ DEFAULT_MAX_ITERATIONS = 128
 # auto-compact 触发阈值: 必须明显低于模型真实上下文窗口——一次请求还要
 # 装 max_tokens=32768 的输出位, 阈值若贴着窗口设, 永远轮不到它触发,
 # 只会等 API 报 context length 而整轮炸掉。
-# 750_000 = GLM-5.3 官方 1M 窗口的 ~75%。口径是"最近一次 API 调用的
-# input+缓存读写"（见 _context_over_compact_threshold）, 不是本轮累加。
+# 400_000 = GLM-5.3 官方 1M 窗口的 40%(COMPACT_THRESHOLD_RATIO, 20261212
+# 用户从 75% 下调: 高水位触发留给摘要生成的余量太薄)。口径是"最近一次 API
+# 调用的 input+缓存读写"（见 _context_over_compact_threshold）, 不是本轮累加。
 # 第三方中转若砍窗口, 用配置 contextWindow / tokenBudget 调小。
-DEFAULT_AUTO_COMPACT_THRESHOLD = 750_000
+DEFAULT_AUTO_COMPACT_THRESHOLD = 400_000
 # 单轮输出预算（output_tokens 含思考）。思考型模型一次"汇总证据"级的
 # 大思考就能烧掉 1/4 预算（GLM 系强制思考, high 档上限 16k/次）, 预算太紧
 # 会把轮次稳定掐死在"证据齐了"和"动手改"之间——排查死循环的一环。
