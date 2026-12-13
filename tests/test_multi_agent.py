@@ -30,7 +30,7 @@ from aulos.multi_agent import (
 def test_every_whitelisted_tool_has_a_handler():
     """白名单里的工具名必须在 SUBAGENT_TOOL_HANDLERS 里有对应 handler,
     且在 TOOLS 里有规格——否则 worker 组装时静默跳过注册, 模型调到
-    未注册工具才报错。实锤: grep/glob/web_search/web_fetch 曾长期缺席,
+    未注册工具才报错。实锤: grep/glob 曾长期缺席,
     explore worker 全部退化成只能 read_file 直读。"""
     from aulos.main import TOOLS
     spec_names = {s["name"] for s in TOOLS}

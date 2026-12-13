@@ -184,17 +184,17 @@ async function deleteAllArchived() {
   }
 }
 
-/* 归档视图开关: 不持久化, 刷新回主列表（X/Esc/再点归档钮都可退出） */
+/* 归档视图开关: 不持久化, 刷新回主列表; 再点归档项/Esc 退出 */
 function setArchiveView(on) {
   state.archiveView = on;
-  $("side-tabs-row").classList.toggle("archive-mode", on);
-  const btn = $("tab-archive");
+  const btn = $("btn-archive");
   if (btn) btn.classList.toggle("on", on);
   renderSessionList();
 }
 const PENCIL_SMALL_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.5-1L20 7.5 16.5 4 5 15.5 4 20z"/></svg>';
 /* 会话状态图标: 运行中转圈 / 未读红点 / 空闲对话气泡 */
-const SPINNER_SVG = '<svg class="s-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 11-9-9"/></svg>';
+/* 运行中标(20261212 用户指定): 与消息区活折叠组同款渐变圆点标 */
+const SPINNER_SVG = '<svg class="s-spin" width="14" height="14" viewBox="0 0 1024 1024" fill="currentColor"><path d="M802.133 288c10.667-12.8 10.667-29.867 0-42.667s-29.866-10.666-42.666 0c-10.667 10.667-10.667 29.867 0 40.534C770.133 300.8 789.333 300.8 802.133 288z m89.6 206.933c-23.466 0-42.666 19.2-42.666 42.667s19.2 40.533 42.666 40.533 42.667-19.2 42.667-40.533c0-25.6-19.2-42.667-42.667-42.667z m-145.066 268.8c-21.334 21.334-19.2 55.467 2.133 74.667s55.467 19.2 74.667-2.133 19.2-55.467-2.134-74.667C800 740.267 768 742.4 746.667 763.733zM512 851.2c-36.267 0-66.133 29.867-66.133 66.133s29.866 64 66.133 64 66.133-29.866 66.133-66.133-29.866-64-66.133-64zM187.733 750.933c-29.866 29.867-29.866 78.934 0 108.8s78.934 29.867 108.8 0c29.867-29.866 29.867-78.933 0-108.8-29.866-32-76.8-32-108.8 0zM221.867 537.6c0-49.067-40.534-89.6-89.6-89.6-49.067 0-89.6 40.533-89.6 89.6s40.533 89.6 89.6 89.6c49.066-2.133 89.6-40.533 89.6-89.6 0-2.133 0-2.133 0 0z m-51.2-341.333c-38.4 38.4-38.4 102.4 0 140.8s102.4 38.4 142.933 0c38.4-38.4 38.4-102.4 0-142.934-38.4-38.4-102.4-38.4-142.933 2.134zM512 42.667c-61.867 0-113.067 51.2-113.067 113.066S450.133 268.8 512 268.8s113.067-51.2 113.067-113.067S573.867 42.667 512 42.667z"/></svg>';
 const CHAT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 01-8.5 8.5c-1.6 0-3.1-.4-4.3-1.2L3 20l1.2-5.2A8.5 8.5 0 1121 11.5z"/></svg>';
 const DOT_RED_SVG = '<svg width="9" height="9" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>';
 function sessionStateIcon(s) {
@@ -635,7 +635,7 @@ function renderSessionList() {
   for (const [wd, items] of named) {
     const collapsed = state.collapsedProjects.has(wd) && !q;   // 搜索时强制展开
     const header = document.createElement("div");
-    header.className = "project-item" + (collapsed ? " collapsed" : "");
+    header.className = "project-item" + (collapsed ? " collapsed" : "") + (!items.length ? " is-empty" : "");
     header.innerHTML = FOLDER_SVG + '<span class="p-name"></span>'
       + '<span class="p-count"></span>'
       + t("sidebar.061") + PLUS_SMALL_SVG + '</button>'
@@ -689,15 +689,9 @@ function renderSessionList() {
     }
     list.appendChild(header);
     if (collapsed) continue;
-    /* 空项目占位: 手动添加还没开过会话的项目（或会话全部置顶/搜索过滤
-     * 后为空）——一行「暂无任务」灰字, 与参考 UI 一致 */
-    if (!items.length) {
-      const e = document.createElement("div");
-      e.className = "list-empty in-proj";
-      e.textContent = t("sidebar.095");
-      list.appendChild(e);
-      continue;
-    }
+    /* 空项目减负: 常态下不再额外展开一行「暂无任务」造成多个空项目连续刷屏;
+     * 仅在搜索过滤语境下若组头保留则静默跳过子项渲染 */
+    if (!items.length) continue;
     /* 「显示更多」递进展开: 搜索态/激活会话在可见窗口之外时强制全量,
      * 避免点开的项目里当前对话条目"看不见" */
     const reveal = revealCount(state.projectReveal.get(wd), items.length);
@@ -761,7 +755,7 @@ function renderSessionList() {
   list.appendChild(taskRow);
   if (!loose.length) {
     const e = document.createElement("div");
-    e.className = "list-empty";
+    e.className = "list-empty in-tasks";
     e.textContent = t("sidebar.066");
     list.appendChild(e);
   } else if (taskCollapsed) {
@@ -781,7 +775,11 @@ function renderSessionList() {
     const activeIdx = loose.findIndex(s => s.id === state.sessionId);
     const forceAll = !!q || activeIdx >= tReveal;
     const visible = forceAll ? loose.length : tReveal;
-    for (const s of loose.slice(0, visible)) list.appendChild(makeSessionItem(s));
+    for (const s of loose.slice(0, visible)) {
+      const it = makeSessionItem(s);
+      it.classList.add("in-tasks");   // 与项目组子会话同一缩进栅格
+      list.appendChild(it);
+    }
     if (!forceAll && loose.length > SIDEBAR_REVEAL_STEP) {
       const extra = loose.length - visible;
       list.appendChild(makeShowMoreRow(extra, true, () => {

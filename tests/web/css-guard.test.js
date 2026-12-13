@@ -39,3 +39,35 @@ test("mica 模式: sa-panel 与 plan-panel 同坐裸云母(不透明底遮死右
   assert.match(rule(':root[data-mica="1"] #pane.plan-open > #plan-panel'), /transparent/);
   assert.match(rule(':root[data-mica="1"] #pane.sa-open > #sa-panel'), /transparent/);
 });
+
+test("高级感架构精修: 内嵌画布 #pane、代码块去阴影与播放键悬浮显色存在", () => {
+  assert.match(CSS, /#pane\s*\{[^}]*border-radius:\s*12px/, "#pane 应具内嵌画布圆角");
+  assert.ok(!/\.msg\.assistant \.avatar\s*\{/.test(CSS.replace(/\/\*[\s\S]*?\*\//g, "")), "assistant 头像样式已随功能移除");
+  assert.match(CSS, /\.mb-btn\.mb-play:hover\s*\{[^}]*color:\s*#fff/, "播放按钮悬浮必须显式保持白色图标防消失");
+  assert.match(CSS, /\.code-wrap\s*\{[^}]*box-shadow:\s*none/, "代码块采用扁平嵌入样式无厚重外阴影");
+});
+
+test("二轮雕塑级美化守卫: 800px 黄金共轨版心、左置 minimap 与居中回底浮钮", () => {
+  assert.match(CSS, /--content-w:\s*min\(800px,/, "版心应收敛至 800px 黄金阅读与输入宽度");
+  assert.match(CSS, /#msg-minimap\s*\{[^}]*left:\s*10px;\s*right:\s*auto/, "minimap 停靠画布左缘并向右展开波纹与预览卡");
+  assert.match(CSS, /#scroll-btn\s*\{[^}]*left:\s*50%;\s*right:\s*auto/, "回到底部按钮应居中悬浮于输入舱正上方");
+});
+
+test("assistant 消息不再渲染头像(20261211 移除)", () => {
+  const { loadApp } = require("./helpers");
+  const { window } = loadApp();
+  const col = window.document.createElement("div");
+  window.addUserBubble("第一问", null, col);
+  window.addAssistantBubble("<p>首段</p>", "首段", col);
+  const tg = window.document.createElement("div");
+  tg.className = "tool-group";
+  col.appendChild(tg);
+  window.addAssistantBubble("<p>工具后续段</p>", "工具后续段", col);
+
+  const assts = [...col.querySelectorAll(".msg.assistant")];
+  assert.equal(assts.length, 2);
+  for (const a of assts) {
+    assert.equal(a.querySelector(".avatar"), null, "不渲染头像元素");
+    assert.equal(a.classList.contains("cont"), false, ".cont 去重逻辑已随头像一并移除");
+  }
+});

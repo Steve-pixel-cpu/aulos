@@ -22,8 +22,7 @@ from aulos.models import Session, TextContentBlock
 from aulos.permissions import ALLOW_MODE, PermissionPolicy
 from aulos.runtime import ConversationRuntime
 from aulos.tools import (ToolRegistry, bash_tool, read_tool, write_tool,
-                         powershell_tool, grep_tool, glob_tool,
-                         web_search_tool, web_fetch_tool)
+                         powershell_tool, grep_tool, glob_tool)
 
 TOOL_WHITELIST: dict[str, set[str]] = {
     # explore/plan: 调查三件套（read_file + grep + glob）——派出去的
@@ -34,11 +33,10 @@ TOOL_WHITELIST: dict[str, set[str]] = {
     "verification": {"bash", "read_file",
                      "browser_navigate", "browser_snapshot",
                      "browser_console"},
-    "general": {"bash", "read_file", "write_file", "web_search", "web_fetch",
+    "general": {"bash", "read_file", "write_file",
                 "browser_navigate", "browser_snapshot", "browser_click",
                 "browser_type", "browser_press", "browser_select",
                 "browser_screenshot", "browser_console", "browser_close"},
-    "explore_web": {"web_search", "web_fetch"},
 }
 
 def pid_alive(pid: Optional[int]) -> bool:
@@ -152,13 +150,10 @@ SUBAGENT_TOOL_HANDLERS: dict[str, Callable] = {
     # （_tool_specs_for 从 TOOLS 取）——handler 缺席时 registry 静默跳过
     # 注册, 模型调到未注册工具才吃 ToolError：2026-10 实锤, explore
     # worker 只能 read_file 直读做不了内容搜索（跨会话多份调查报告
-    # 自报 grep/glob 不可用）。web_search/web_fetch 同型问题：general/
-    # explore_web 白名单包含它们但同样无 handler——注意这组修复让
+    # 自报 grep/glob 不可用）。注意这组修复让
     # general 子代理"声明的能力"真正生效（此前名存实亡, 调到即报错）。
     "grep": grep_tool,
     "glob": glob_tool,
-    "web_search": web_search_tool,
-    "web_fetch": web_fetch_tool,
 }
 
 # 浏览器工具 handler: 懒加载（browser_tools 导入不触发 playwright 依赖),

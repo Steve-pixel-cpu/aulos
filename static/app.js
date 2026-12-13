@@ -11,7 +11,7 @@ const DESKTOP = window.aulosDesktop
 if (!DESKTOP) {
   document.documentElement.innerHTML =
     '<head><meta charset="UTF-8"><title>Aulos</title></head>' +
-    '<body style="margin:0;background:#18181c">' +
+    '<body style="margin:0;background:#0b0c0f">' +
     '<div style="height:100vh;display:flex;flex-direction:column;gap:10px;' +
     'align-items:center;justify-content:center;font-family:system-ui,' +
     '"Microsoft YaHei",sans-serif;color:#a0a1ab;font-size:15px">' +
@@ -575,7 +575,505 @@ function decorateTables(root) {
     tb.replaceWith(wrap);
     wrap.appendChild(tb);
   });
+  decorateFileRefs(root);
 }
+
+/* ============================================================
+ * 文件名胶囊 & 右侧源码预览面板（参考 Antigravity 点击文件名右栏直看）
+ * - 自动识别 Markdown 中的 file:// 链接、相对路径链接以及行内代码文件引用
+ *   （如 `static/app.css`、`music.js:946`、`app.css`）
+ * - 渲染带语言微标的轻量内联胶囊（{} app.css / JS music.js / </> index.html）
+ * - 点击经 /api/file 读取并在右侧 #file-panel 语法高亮 + 行号定位高亮展示
+ * ============================================================ */
+const FILE_EXT_META = {
+  css: { tag: "{}", cls: "ext-css", lang: "css" },
+  scss: { tag: "{}", cls: "ext-css", lang: "scss" },
+  less: { tag: "{}", cls: "ext-css", lang: "less" },
+  js: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  mjs: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  cjs: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  ts: { tag: "TS", cls: "ext-ts", lang: "typescript" },
+  tsx: { tag: "TS", cls: "ext-ts", lang: "typescript" },
+  jsx: { tag: "JS", cls: "ext-js", lang: "javascript" },
+  html: { tag: "</>", cls: "ext-html", lang: "xml" },
+  htm: { tag: "</>", cls: "ext-html", lang: "xml" },
+  xml: { tag: "</>", cls: "ext-html", lang: "xml" },
+  svg: { tag: "</>", cls: "ext-html", lang: "xml" },
+  py: { tag: "PY", cls: "ext-py", lang: "python" },
+  pyi: { tag: "PY", cls: "ext-py", lang: "python" },
+  rs: { tag: "RS", cls: "ext-rs", lang: "rust" },
+  json: { tag: "{}", cls: "ext-cfg", lang: "json" },
+  toml: { tag: "{}", cls: "ext-cfg", lang: "ini" },
+  yaml: { tag: "{}", cls: "ext-cfg", lang: "yaml" },
+  yml: { tag: "{}", cls: "ext-cfg", lang: "yaml" },
+  ini: { tag: "{}", cls: "ext-cfg", lang: "ini" },
+  cfg: { tag: "{}", cls: "ext-cfg", lang: "ini" },
+  md: { tag: "MD", cls: "ext-md", lang: "markdown" },
+  markdown: { tag: "MD", cls: "ext-md", lang: "markdown" },
+  txt: { tag: "TX", cls: "ext-md", lang: "plaintext" },
+  log: { tag: "LG", cls: "ext-md", lang: "plaintext" },
+  sh: { tag: ">_", cls: "ext-sh", lang: "bash" },
+  bash: { tag: ">_", cls: "ext-sh", lang: "bash" },
+  cmd: { tag: ">_", cls: "ext-sh", lang: "dos" },
+  bat: { tag: ">_", cls: "ext-sh", lang: "dos" },
+  ps1: { tag: ">_", cls: "ext-sh", lang: "powershell" },
+  go: { tag: "GO", cls: "ext-py", lang: "go" },
+  java: { tag: "JV", cls: "ext-rs", lang: "java" },
+  c: { tag: "C", cls: "ext-ts", lang: "c" },
+  h: { tag: "H", cls: "ext-ts", lang: "c" },
+  cpp: { tag: "C+", cls: "ext-ts", lang: "cpp" },
+  hpp: { tag: "H+", cls: "ext-ts", lang: "cpp" },
+  sql: { tag: "SQ", cls: "ext-css", lang: "sql" },
+  nsh: { tag: ">_", cls: "ext-sh", lang: "plaintext" },
+};
+
+function parseFileTarget(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  let s = raw.trim();
+  if (!s || /\s/.test(s) || s.length > 260) return null;
+  if (/^(https?|mailto|data|javascript):/i.test(s) || s.startsWith("#")) return null;
+
+  let lineStart = 0, lineEnd = 0;
+  // 提取 #L10-L20 / #L10 / :10-20 / :10 行号后缀
+  const hashM = /#L(\d+)(?:-L?(\d+))?$/i.exec(s);
+  if (hashM) {
+    lineStart = parseInt(hashM[1], 10) || 0;
+    lineEnd = parseInt(hashM[2] || hashM[1], 10) || lineStart;
+    s = s.slice(0, hashM.index);
+  } else {
+    const colM = /:(\d+)(?:-(\d+))?$/.exec(s);
+    if (colM && !(s.length === 2 && /^[a-zA-Z]:$/.test(s))) {
+      lineStart = parseInt(colM[1], 10) || 0;
+      lineEnd = parseInt(colM[2] || colM[1], 10) || lineStart;
+      s = s.slice(0, colM.index);
+    }
+  }
+
+  let cleanPath = s;
+  if (/^file:\/\//i.test(cleanPath)) {
+    try { cleanPath = decodeURIComponent(cleanPath); } catch (e) { /* 保留原串 */ }
+    cleanPath = cleanPath.replace(/^file:\/\/\//i, "");
+    if (!/^[a-zA-Z]:/.test(cleanPath) && !cleanPath.startsWith("/")) cleanPath = "/" + cleanPath;
+  }
+  const base = cleanPath.split(/[\\/]/).pop() || "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  const ext = base.slice(dot + 1).toLowerCase();
+  if (!FILE_EXT_META[ext]) return null;
+  // 过滤明显版本号/域名(如 v5.6.1 / 127.0.0.1)
+  if (/^v?\d+(\.\d+)+$/i.test(base)) return null;
+  return { path: cleanPath, name: base, ext, lineStart, lineEnd };
+}
+
+function makeFileRefBadge(ext) {
+  const m = FILE_EXT_META[ext] || { tag: "F", cls: "ext-md" };
+  const sp = document.createElement("span");
+  sp.className = "fr-badge " + m.cls;
+  sp.textContent = m.tag;
+  return sp;
+}
+
+/* 会话 workdir 树内判定: 与服务端 /api/file 同口径(20261210 权限收敛)。
+ * 树外的文件名不渲染成链接——点了必然 404/403, 与其给个死链接不如纯文本。
+ * 相对路径(不含盘符/不以 / 开头)天然树内, 直接放行交给服务端解析。 */
+function fileRefInWorkdir(parsedPath) {
+  const wd = activeSessionWorkdir();
+  if (!wd) return false;   // 会话无 workdir: 服务端也会 400, 不给链接
+  const p = parsedPath.replace(/^file:\/\/\//, "").replace(/^file:\/\//, "");
+  if (!/^[A-Za-z]:[\\/]/.test(p) && !p.startsWith("/")) return true;   // 相对路径
+  try {
+    const norm = (s) => s.replace(/[\\/]+/g, "/").replace(/[\\/]$/, "").toLowerCase();
+    const w = norm(wd), t = norm(p);
+    return t === w || t.startsWith(w + "/");
+  } catch (e) { return false; }
+}
+
+function decorateFileRefs(root) {
+  if (!root || !root.querySelectorAll) return;
+  // 1) Markdown 链接: [app.css](file:///...#L10-L20) 或 [server.py](aulos/server.py)
+  root.querySelectorAll("a[href]:not([data-file-dec])").forEach(a => {
+    const href = a.getAttribute("href") || "";
+    const parsed = parseFileTarget(href);
+    if (!parsed) return;
+    if (!fileRefInWorkdir(parsed.path)) return;   // 树外/无 workdir: 保持纯链接外观但不做文件胶囊
+    a.setAttribute("data-file-dec", "1");
+    a.classList.add("file-ref");
+    a.dataset.filePath = parsed.path;
+    if (parsed.lineStart) a.dataset.lineStart = String(parsed.lineStart);
+    if (parsed.lineEnd) a.dataset.lineEnd = String(parsed.lineEnd);
+    const rawLabel = (a.textContent || "").trim() || parsed.name;
+    a.textContent = "";
+    a.appendChild(makeFileRefBadge(parsed.ext));
+    const nameEl = document.createElement("span");
+    nameEl.className = "fr-name";
+    nameEl.textContent = rawLabel;
+    a.appendChild(nameEl);
+    a.addEventListener("click", ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openFilePanel(parsed.path, parsed.lineStart, parsed.lineEnd);
+    });
+  });
+
+  // 2) 行内代码文件名: `static/app.css` / `music.js:946` / `app.css`
+  root.querySelectorAll(":not(pre) > code:not([data-file-dec])").forEach(code => {
+    if (code.closest("a, pre, .file-ref")) return;
+    const raw = (code.textContent || "").trim();
+    const parsed = parseFileTarget(raw);
+    if (!parsed) return;
+    if (!fileRefInWorkdir(parsed.path)) return;   // 树外/无 workdir: 保留普通行内代码外观
+    code.setAttribute("data-file-dec", "1");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "file-ref";
+    btn.setAttribute("data-file-dec", "1");
+    btn.dataset.filePath = parsed.path;
+    if (parsed.lineStart) btn.dataset.lineStart = String(parsed.lineStart);
+    if (parsed.lineEnd) btn.dataset.lineEnd = String(parsed.lineEnd);
+    btn.title = parsed.path + (parsed.lineStart ? ":" + parsed.lineStart : "");
+    btn.appendChild(makeFileRefBadge(parsed.ext));
+    const nameEl = document.createElement("span");
+    nameEl.className = "fr-name";
+    nameEl.textContent = raw;
+    btn.appendChild(nameEl);
+    btn.addEventListener("click", ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openFilePanel(parsed.path, parsed.lineStart, parsed.lineEnd);
+    });
+    code.replaceWith(btn);
+  });
+}
+
+/* 将 hljs 高亮 HTML 按行安全拆分(跨行 <span class="hljs-comment"> 等在行尾闭合、下行为续开) */
+function splitHighlightedHtmlLines(html) {
+  const lines = [];
+  let cur = "";
+  const openTags = [];
+  const re = /(<\/?span\b[^>]*>|\n)/g;
+  let last = 0, m;
+  while ((m = re.exec(html)) !== null) {
+    cur += html.slice(last, m.index);
+    const tok = m[1];
+    if (tok === "\n") {
+      for (let i = openTags.length - 1; i >= 0; i--) cur += "</span>";
+      lines.push(cur);
+      cur = openTags.join("");
+    } else if (tok.startsWith("</")) {
+      openTags.pop();
+      cur += tok;
+    } else {
+      openTags.push(tok);
+      cur += tok;
+    }
+    last = m.index + tok.length;
+  }
+  cur += html.slice(last);
+  for (let i = openTags.length - 1; i >= 0; i--) cur += "</span>";
+  lines.push(cur);
+  return lines;
+}
+
+let _filePanelPath = "";
+let _filePanelSeq = 0;
+
+function closeFilePanel() {
+  const pane = $("pane");
+  if (pane) pane.classList.remove("file-open");
+}
+
+/* ---------- diff 侧栏视图: 点 diff 卡头部在 #file-panel 里看完整变更 ----------
+ * 复用文件面板的开合/拖宽/关闭。
+ * 20261211: 显示文件全文——通过 /api/file 拉取整个文件渲染全部行,
+ * 变更行叠 ± 着色、删除行以删除样式插在新文件对应位置之前;
+ * 拉不到全文(文件已删/超 512KB/无 workdir)时回落纯 diff 渲染。 */
+function openDiffPanel(diffText, meta) {
+  const pane = $("pane");
+  const body = $("file-body");
+  if (!pane || !body || !diffText) return;
+  pane.classList.remove("plan-open", "sa-open");
+  pane.classList.add("file-open");
+
+  const lines = diffText.split(String.fromCharCode(10));
+  let add = 0, del = 0, newPath = "";
+  for (const l of lines) {
+    if (l.startsWith("+++") && l.includes("/")) { newPath = l.replace(/^\+\+\+\s*/, ""); continue; }
+    if (l.startsWith("---")) continue;                    // 旧文件头不计 del(20261211 修复)
+    if (l.startsWith("@@") || l.startsWith("\\")) continue;
+    if (l.startsWith("+")) add++;
+    else if (l.startsWith("-")) del++;
+  }
+  const dispPath = newPath.replace(/^[ab]\//, "");
+  const fName = dispPath.split(/[\\/]/).pop() || "diff";
+
+  const dot = fName.lastIndexOf(".");
+  const ext = dot > 0 ? fName.slice(dot + 1).toLowerCase() : "";
+  const fm = FILE_EXT_META[ext] || { tag: "F", cls: "ext-md" };
+  const badgeEl = $("file-badge");
+  if (badgeEl) {
+    badgeEl.className = "fp-badge " + fm.cls;
+    badgeEl.textContent = fm.tag;
+  }
+  $("file-name").textContent = fName;
+  $("file-rel").textContent = dispPath || fName;
+  const linesEl = $("file-lines");
+  if (linesEl) {
+    linesEl.textContent = "+" + add + " -" + del;
+    linesEl.hidden = false;
+  }
+  _filePanelPath = dispPath;
+  const copyBtn = $("file-copy-path");
+  if (copyBtn) copyBtn.hidden = false;
+
+  body.innerHTML = '<div class="fp-state">…</div>';
+
+  // 解析 diff: 每个 hunk 记录 新文件行号→角色, 删除行挂在其新位置之前
+  const hunks = [];
+  let cur = null, oldLn = 0, newLn = 0;
+  for (const l of lines) {
+    if (l.startsWith("---") || l.startsWith("+++")) continue;
+    if (l.startsWith("@@")) {
+      const m = l.match(/-(\d+)/);
+      oldLn = m ? parseInt(m[1], 10) - 1 : 0;
+      const m2 = l.match(/\+(\d+)/);
+      newLn = m2 ? parseInt(m2[1], 10) - 1 : 0;
+      cur = { newStart: newLn + 1, marks: new Map(), delLines: [] };
+      hunks.push(cur);
+      continue;
+    }
+    if (!cur) continue;
+    if (l.startsWith("+")) { cur.marks.set(newLn + 1, "add"); newLn++; }
+    else if (l.startsWith("-")) { cur.delLines.push(l.slice(1)); oldLn++; }
+    else { newLn++; oldLn++; }
+  }
+
+  const renderPureDiff = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "fp-code-wrap fp-diff";
+    let o = 0, n = 0;
+    for (const l of lines) {
+      if (l.startsWith("---") || l.startsWith("+++")) continue;
+      if (l.startsWith("@@")) {
+        const m = l.match(/-(\d+)/);
+        o = m ? parseInt(m[1], 10) - 1 : 0;
+        const m2 = l.match(/\+(\d+)/);
+        n = m2 ? parseInt(m2[1], 10) - 1 : 0;
+        const h = document.createElement("div");
+        h.className = "fp-line fp-hunk";
+        h.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
+        h.querySelector(".fp-code").textContent = l;
+        wrap.appendChild(h);
+        continue;
+      }
+      const kind = l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "ctx";
+      if (kind !== "del") n++;
+      if (kind !== "add") o++;
+      const row = document.createElement("div");
+      row.className = "fp-line " + kind;
+      row.innerHTML = '<span class="fp-ln"></span><span class="fp-code"></span>';
+      row.querySelector(".fp-ln").textContent = kind === "del" ? String(o) : String(n);
+      row.querySelector(".fp-code").textContent = l.length ? l : " ";
+      wrap.appendChild(row);
+    }
+    body.innerHTML = "";
+    body.appendChild(wrap);
+    body.scrollTop = 0;
+  };
+
+  (async () => {
+    try {
+      const wd = activeSessionWorkdir();
+      if (!wd || !dispPath) throw new Error("no workdir");
+      const qs = new URLSearchParams({ path: dispPath, workdir: wd });
+      const r = await fetch("/api/file?" + qs.toString());
+      if (!r.ok) throw new Error("no full text");
+      const data = await r.json();
+      if (data.truncated) throw new Error("too large");
+
+      const content = data.content || "";
+      const ext2 = (fName.lastIndexOf(".") > 0 ? fName.slice(fName.lastIndexOf(".") + 1) : "").toLowerCase();
+      const langMeta = FILE_EXT_META[ext2];
+      // 代码高亮: 与文件预览同管线(hljs 整段高亮→按行拆分, 跨行 token 开闭补齐)
+      let highlighted = escapeHtml(content);
+      if (typeof hljs !== "undefined" && content.length <= 200 * 1024) {
+        try {
+          const lang = langMeta && langMeta.lang;
+          if (lang && lang !== "plaintext" && hljs.getLanguage(lang)) {
+            highlighted = hljs.highlight(content, { language: lang, ignoreIllegals: true }).value;
+          }
+        } catch (e) { /* 回退纯文本转义 */ }
+      }
+      const htmlLines = splitHighlightedHtmlLines(highlighted);
+
+      const fileLines = content.split("\n");
+      const delAt = new Map();   // 新文件行号 -> 该行位之前的删除行文本数组
+      for (const h of hunks) {
+        if (h.delLines.length) delAt.set(h.newStart, h.delLines.slice());
+      }
+      const wrap = document.createElement("div");
+      wrap.className = "fp-code-wrap fp-diff fp-full";
+      for (let i = 0; i < fileLines.length; i++) {
+        const ln = i + 1;
+        let role = "ctx";
+        for (const h of hunks) if (h.marks.has(ln)) { role = h.marks.get(ln); break; }
+        const dels = delAt.get(ln);
+        if (dels) {
+          for (const dt of dels) {
+            const dr = document.createElement("div");
+            dr.className = "fp-line del";
+            dr.innerHTML = '<span class="fp-ln">·</span><span class="fp-code"></span>';
+            dr.querySelector(".fp-code").textContent = dt;
+            wrap.appendChild(dr);
+          }
+          delAt.delete(ln);
+        }
+        const row = document.createElement("div");
+        row.className = "fp-line " + role;
+        row.innerHTML = '<span class="fp-ln">' + ln + '</span><span class="fp-code">' + (htmlLines[i] || " ") + '</span>';
+        wrap.appendChild(row);
+      }
+      body.innerHTML = "";
+      body.appendChild(wrap);
+      const first = wrap.querySelector(".fp-line.add, .fp-line.del");
+      if (first) {
+        // 手动滚容器: scrollIntoView 会沿祖先链把 #messages 也滚进视野,
+        // 刻度(minimap)随之跳变(用户反馈「点预览后左侧刻度跳到上面」)
+        body.scrollTop = Math.max(0, first.offsetTop - body.clientHeight / 2);
+      }
+    } catch (e) {
+      renderPureDiff();
+    }
+  })();
+}
+window.openDiffPanel = openDiffPanel;
+
+function activeSessionWorkdir() {
+  if (state.draft) return state.draftDir || "";
+  const run = curRun();
+  if (run && run.currentWorkdir) return run.currentWorkdir;
+  const s = state.sessions && state.sessions.find(x => x.id === state.sessionId);
+  return (s && s.workdir) || "";
+}
+
+async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
+  const pane = $("pane");
+  const body = $("file-body");
+  if (!pane || !body) return;
+
+  pane.classList.remove("plan-open", "sa-open");
+  pane.classList.add("file-open");
+  const seq = ++_filePanelSeq;
+
+  const fallbackName = String(filePath || "").split(/[\\/]/).pop() || filePath;
+  const dot = fallbackName.lastIndexOf(".");
+  const ext = dot > 0 ? fallbackName.slice(dot + 1).toLowerCase() : "";
+  const meta = FILE_EXT_META[ext] || { tag: "F", cls: "ext-md", lang: "plaintext" };
+
+  const badgeEl = $("file-badge");
+  if (badgeEl) {
+    badgeEl.className = "fp-badge " + meta.cls;
+    badgeEl.textContent = meta.tag;
+  }
+  $("file-name").textContent = fallbackName;
+  $("file-rel").textContent = filePath;
+  const linesEl = $("file-lines");
+  if (linesEl) {
+    if (lineStart > 0) {
+      linesEl.textContent = lineEnd > lineStart ? `L${lineStart}-${lineEnd}` : `L${lineStart}`;
+      linesEl.hidden = false;
+    } else {
+      linesEl.hidden = true;
+    }
+  }
+  // 复制路径钮: diff 视图藏掉过, 文件视图恢复(视图切换共用面板)
+  const copyBtn = $("file-copy-path");
+  if (copyBtn) copyBtn.hidden = false;
+  body.innerHTML = '<div class="fp-state">…</div>';
+
+  try {
+    const wd = activeSessionWorkdir();
+    const qs = new URLSearchParams({ path: filePath });
+    if (wd) qs.set("workdir", wd);
+    const r = await fetch("/api/file?" + qs.toString());
+    if (seq !== _filePanelSeq) return;
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.detail || ("HTTP " + r.status));
+    }
+    const data = await r.json();
+    if (seq !== _filePanelSeq) return;
+
+    _filePanelPath = data.path || filePath;
+    const realMeta = FILE_EXT_META[data.ext] || meta;
+    if (badgeEl) {
+      badgeEl.className = "fp-badge " + realMeta.cls;
+      badgeEl.textContent = realMeta.tag;
+    }
+    $("file-name").textContent = data.name || fallbackName;
+    $("file-rel").textContent = data.rel_path || data.path || filePath;
+
+    let highlighted = escapeHtml(data.content || "");
+    if (typeof hljs !== "undefined" && data.content && data.content.length <= 200 * 1024) {
+      try {
+        const lang = realMeta.lang;
+        if (lang && lang !== "plaintext" && hljs.getLanguage(lang)) {
+          highlighted = hljs.highlight(data.content, { language: lang, ignoreIllegals: true }).value;
+        }
+      } catch (e) { /* 回退纯文本转义 */ }
+    }
+
+    const htmlLines = splitHighlightedHtmlLines(highlighted);
+    const frag = document.createDocumentFragment();
+    const table = document.createElement("div");
+    table.className = "fp-code-wrap";
+    const ls = Number(lineStart) || 0;
+    const le = Number(lineEnd) || ls;
+    let firstHl = null;
+    for (let i = 0; i < htmlLines.length; i++) {
+      const ln = i + 1;
+      const row = document.createElement("div");
+      const hit = ls > 0 && ln >= ls && ln <= le;
+      row.className = "fp-line" + (hit ? " hl" : "");
+      row.dataset.line = String(ln);
+      row.innerHTML = '<span class="fp-ln">' + ln + '</span><span class="fp-code">' + (htmlLines[i] || " ") + '</span>';
+      if (hit && !firstHl) firstHl = row;
+      table.appendChild(row);
+    }
+    if (data.truncated) {
+      const note = document.createElement("div");
+      note.className = "fp-trunc";
+      note.textContent = "… (file truncated at 512 KB)";
+      table.appendChild(note);
+    }
+    frag.appendChild(table);
+    body.innerHTML = "";
+    body.appendChild(frag);
+
+    if (firstHl) {
+      // 手动滚容器(scrollIntoView 会连带滚 #messages, minimap 刻度跳变)
+      body.scrollTop = Math.max(0, firstHl.offsetTop - body.clientHeight / 2);
+    } else {
+      body.scrollTop = 0;
+    }
+  } catch (e) {
+    if (seq !== _filePanelSeq) return;
+    body.innerHTML = '<div class="fp-state fp-err"></div>';
+    body.querySelector(".fp-err").textContent = e && e.message ? e.message : String(e);
+  }
+}
+
+if ($("file-close")) $("file-close").onclick = closeFilePanel;
+if ($("file-copy-path")) {
+  $("file-copy-path").onclick = async () => {
+    if (!_filePanelPath) return;
+    const ok = await copyText(_filePanelPath);
+    toast(ok ? t("app.018") : t("app.019"));
+  };
+}
+window.openFilePanel = openFilePanel;
+window.closeFilePanel = closeFilePanel;
+window.decorateFileRefs = decorateFileRefs;
+window.parseFileTarget = parseFileTarget;
 
 
 /* ============================================================
@@ -827,10 +1325,13 @@ async function selectSession(id) {
   run.unread = 0;               // 打开即已读: 不等历史加载完（否则徽标挂几秒）
   // 历史只在首次切入时拉一次; 之后切换不再重拉——流式 DOM 一直活着,
   // 后台轮次的内容就写在本列里, 切回即所见。
-  // 不 await: 长会话首次切入要拉全量历史并分片渲染, 挂起会让本次切换
-  // 的收尾（输入框/下拉回显）迟迟不做, 且快速连点两个会话时两次
-  // selectSession 在 await 边界交错、状态写到错误的会话上。
+  // 例外(20261212): 切语言时该会话正忙被标脏 → 切入(空闲后)补刷历史,
+  // 让工具卡/折叠组头等标签跟上新语言。
   if (!run.loaded && !run.loading) loadSessionHistory(id);
+  else if (run.loaded && run._langDirty && !run.busy && !run.loading) {
+    run._langDirty = false;
+    loadSessionHistory(id).catch(() => {});
+  }
   renderSessionList();
   refreshWorkdirTag();
   setBusyUi(run.busy);
@@ -1108,7 +1609,8 @@ function renderHistoryMessage(m) {
     // text 与 tool_use 交替出现: text → 气泡, tool_use → 卡片（登记待配对）
     let buf = [];
     const flush = () => {
-      if (buf.length) { addAssistantBubble(buf.join("")); buf = []; }
+      // 透传落盘 ts: 探索组「Worked for」整轮墙钟终点(20261212)
+      if (buf.length) { addAssistantBubble(buf.join(""), null, null, m.ts); buf = []; }
     };
     const run = pinnedRun || curRun();
     for (const b of m.blocks) {
@@ -1138,12 +1640,14 @@ function renderHistoryMessage(m) {
       const card = run.toolResultIndex[b.id];
       if (card) {
         completeToolCard(card, { output: b.output, is_error: b.is_error,
-                                 denied: false, result_meta: b.result_meta });
+                                 denied: false, result_meta: b.result_meta,
+                                 duration_ms: b.result_meta?.duration_ms });
       } else {
         // 配不上对（旧数据/截断）: 独立卡片兜底
         addToolCard({ id: b.id, name: b.name, input: "(—)",
                       result: { output: b.output, is_error: b.is_error,
-                                denied: false, result_meta: b.result_meta } });
+                                denied: false, result_meta: b.result_meta,
+                                duration_ms: b.result_meta?.duration_ms } });
       }
     }
   }
@@ -1153,9 +1657,9 @@ function renderHistoryMessage(m) {
  * WebSocket
  * ============================================================ */
 function setConn(cls, text, title) {
-  $("conn-state").className = cls;
-  $("conn-text").textContent = text;
-  $("conn-state").title = title || "";
+  /* 底栏连接状态指示已移除(常亮绿点无用): 转为 console 记录,
+   * 异常时用户仍可从 F12 看到; renderConn 各调用点无需感知 */
+  console.debug("[conn]", cls, text, title || "");
 }
 
 /* 连接指示器合成显示: 「传输层(WS) × 模型层(LLM)」按语义矩阵取优先。
@@ -1601,11 +2105,16 @@ window.applyLanguageHot = function (v) {
   try { renderSessionList(); } catch (e) {}
   try { syncBrowserVisibilityControls(); renderUtilityStatus(); renderWorkerStatus(); } catch (e) {}
   try { if (typeof renderProviderSettings === "function") renderProviderSettings(); } catch (e) {}
+  try { if (typeof renderMcpSettings === "function") renderMcpSettings(); } catch (e) {}
   try { if (typeof window.__mmRebuild === "function") window.__mmRebuild(); } catch (e) {}
   // 消息区: 空闲时重拉历史让工具卡等标签换语言; 忙碌时不打扰流式 DOM
+  // (20261212) 忙碌跳过的会话标脏 _langDirty: 轮次收口/切入该会话时补刷,
+  // 否则忙碌会话的历史永远停在旧语言(用户实测: 切语言后「工作了」不翻)
   const run = state.runs && state.runs[state.sessionId];
   if (state.sessionId && (!run || !run.busy)) {
     loadSessionHistory(state.sessionId).catch(() => {});
+  } else if (run && run.busy) {
+    run._langDirty = true;
   }
 };
 
@@ -1652,26 +2161,23 @@ let provSelectedId = null;
 function provById(id) {
   return (state.providerCfg?.providers || []).find(p => p.id === id);
 }
-/* 左栏列表项: 名称 + 启用状态圆点（绿=启用, 灰=停用） */
-function buildProvItem(p) {
-  const item = document.createElement("button");
-  item.type = "button";
-  item.className = "prov-item" + (p.id === provSelectedId ? " on" : "");
-  item.dataset.id = p.id;
-  const name = document.createElement("span");
-  name.className = "prov-item-name";
-  name.textContent = p.name || t("app.079");
-  const dot = document.createElement("i");
-  dot.className = "dot" + (p.enabled !== false ? " on" : "");
-  item.append(name, dot);
-  item.onclick = () => {
-    if (provSelectedId === p.id) return;
-    provSelectedId = p.id;
-    document.querySelectorAll("#prov-list .prov-item")
-      .forEach(x => x.classList.toggle("on", x === item));
+/* 供应商选择: 模型表格上方的下拉框（原左栏列表已移除） */
+const provDd = makeDropdown($("sel-provider"), {
+  items: [],
+  value: "",
+  onChange: v => {
+    if (provSelectedId === v) return;
+    provSelectedId = v;
     renderProvDetail();
-  };
-  return item;
+  },
+});
+/* 下拉选项: 名称 + 启用状态圆点（绿=启用, 灰=停用） */
+function provOptions() {
+  return (state.providerCfg?.providers || []).map(p => ({
+    value: p.id,
+    label: p.name || t("app.079"),
+    icon: `<i class="dot${p.enabled !== false ? " on" : ""}"></i>`,
+  }));
 }
 /* 右侧详情: 无选中时给空态提示 */
 function renderProvDetail() {
@@ -1689,21 +2195,16 @@ function renderProvDetail() {
   wrap.appendChild(buildProviderCard(p));
 }
 function renderProviderSettings() {
-  const list = $("prov-list");
-  if (!list) return;
+  if (!$("prov-detail")) return;
   const ps = state.providerCfg?.providers || [];
   // 选中项校验: 空或已被删除时回退到第一个供应商
   if (!ps.some(p => p.id === provSelectedId)) provSelectedId = ps[0]?.id ?? null;
-  list.innerHTML = "";
-  for (const p of ps) list.appendChild(buildProvItem(p));
+  provDd.setItems(provOptions(), provSelectedId);
   renderProvDetail();
 }
-/* 左栏单项就地同步（名称/圆点）, 不重绘整栏以免打断输入焦点 */
-function syncProvItem(p) {
-  const item = document.querySelector(`#prov-list .prov-item[data-id="${CSS.escape(p.id)}"]`);
-  if (!item) return;
-  item.querySelector(".prov-item-name").textContent = p.name || t("app.081");
-  item.querySelector(".dot").classList.toggle("on", p.enabled !== false);
+/* 名称/启用状态就地同步到下拉（不重绘详情卡, 避免打断输入焦点） */
+function syncProvOption() {
+  provDd.setItems(provOptions(), provSelectedId);
 }
 function buildProviderCard(p) {
   const card = document.createElement("div");
@@ -1716,13 +2217,13 @@ function buildProviderCard(p) {
   name.className = "prov-name";
   name.value = p.name || "";
   name.placeholder = t("app.082");
-  name.addEventListener("input", () => { p.name = name.value; syncProvItem(p); scheduleProvSave(); });
+  name.addEventListener("input", () => { p.name = name.value; syncProvOption(); scheduleProvSave(); });
   const en = document.createElement("label");
   en.className = "prov-switch";
   const enBox = document.createElement("input");
   enBox.type = "checkbox";
   enBox.checked = p.enabled !== false;
-  enBox.addEventListener("change", () => { p.enabled = enBox.checked; syncProvItem(p); scheduleProvSave(); });
+  enBox.addEventListener("change", () => { p.enabled = enBox.checked; syncProvOption(); scheduleProvSave(); });
   const track = document.createElement("i");
   track.className = "track";
   en.append(enBox, track, document.createTextNode(t("app.083")));
@@ -1765,23 +2266,23 @@ function buildProviderCard(p) {
   const protoField = document.createElement("div");
   protoField.className = "prov-field";
   protoField.innerHTML = t("app.088");
-  const proto = document.createElement("select");
-  proto.className = "set-input";
+  /* 协议下拉: 用应用统一的自定义 dd（原生 select 的系统弹层与整体风格不符） */
+  const proto = document.createElement("button");
+  proto.type = "button";
+  proto.className = "dd set-dd mem-cat-dd prov-field-dd";
   proto.title = t("app.089");
-  for (const [val, label] of [
-    ["anthropic", t("app.090")],
-    ["openai", t("app.091")],
-  ]) {
-    const opt = document.createElement("option");
-    opt.value = val;
-    opt.textContent = label;
-    proto.appendChild(opt);
-  }
-  proto.value = p.protocol || "anthropic";
-  proto.addEventListener("change", () => {
-    p.protocol = proto.value;
-    url.placeholder = URL_HINTS[proto.value] || "https://...";
-    scheduleProvSave();
+  proto.innerHTML = '<span class="dd-label"></span>' + `<span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>`;
+  makeDropdown(proto, {
+    items: () => [
+      { value: "anthropic", label: t("app.090") },
+      { value: "openai", label: t("app.091") },
+    ],
+    value: p.protocol || "anthropic",
+    onChange: v => {
+      p.protocol = v;
+      url.placeholder = URL_HINTS[v] || "https://...";
+      scheduleProvSave();
+    },
   });
   protoField.appendChild(proto);
   const keyField = document.createElement("div");
@@ -2327,9 +2828,12 @@ function renderUtilityStatus() {
   const el = $("ut-status");
   if (!s || !el) return;
   el.classList.remove("err");
-  if (!s.provider) el.textContent = t("app.122");
-  else if (s.valid) el.textContent = t("app.123", { p0: s.effective_model || s.model || t("app.fallbackmodel") });
-  else { el.textContent = t("app.124"); el.classList.add("err"); }
+  /* 说明性文案（"当前使用…/未选择…"）不再展示; 仅配置异常时提示 */
+  if (s.provider && !s.valid) {
+    el.textContent = t("app.124"); el.classList.add("err"); el.style.display = "";
+  } else {
+    el.textContent = ""; el.style.display = "none";
+  }
 }
 let utSaveTimer = null;
 function scheduleUtilitySave() {
@@ -2354,7 +2858,7 @@ async function saveUtilityProvider() {
     renderUtilityStatus();
   } catch (e) {
     const el = $("ut-status");
-    if (el) { el.textContent = t("app.125") + e.message; el.classList.add("err"); }
+    if (el) { el.textContent = t("app.125") + e.message; el.classList.add("err"); el.style.display = ""; }
   }
 }
 {
@@ -2404,9 +2908,12 @@ function renderWorkerStatus() {
   const el = $("wk-status");
   if (!s || !el) return;
   el.classList.remove("err");
-  if (!s.provider) el.textContent = t("app.132");
-  else if (s.valid) el.textContent = t("app.133", { p0: s.effective_model || s.model });
-  else { el.textContent = t("app.134"); el.classList.add("err"); }
+  /* 同辅助模型: 只保留异常提示 */
+  if (s.provider && !s.valid) {
+    el.textContent = t("app.134"); el.classList.add("err"); el.style.display = "";
+  } else {
+    el.textContent = ""; el.style.display = "none";
+  }
 }
 let wkSaveTimer = null;
 function scheduleWorkerSave() {
@@ -2431,7 +2938,7 @@ async function saveWorkerProvider() {
     renderWorkerStatus();
   } catch (e) {
     const el = $("wk-status");
-    if (el) { el.textContent = t("app.135") + e.message; el.classList.add("err"); }
+    if (el) { el.textContent = t("app.135") + e.message; el.classList.add("err"); el.style.display = ""; }
   }
 }
 {
@@ -2668,18 +3175,29 @@ $("ob-key").addEventListener("keydown", ev => {
   ev.stopPropagation();
   if (ev.key === "Enter") saveOnboarding();
 });
-/* 设置导航项切换（当前只有"外观"一节, 结构预留多节扩展） */
-document.querySelectorAll("#side-settings .nav-item").forEach(b => {
-  b.onclick = () => {
-    document.querySelectorAll("#side-settings .nav-item")
-      .forEach(x => x.classList.toggle("on", x === b));
-    document.querySelectorAll("#settings-page .sp-section-body").forEach(s => {
-      s.style.display = s.dataset.section === b.dataset.section ? "" : "none";
-    });
-  };
+/* 设置导航项切换: 弹窗左栏切节, 头部大标题跟随节名（参考桌面端设置弹窗） */
+function syncSettingsSection(btn) {
+  document.querySelectorAll("#settings-modal .nav-item")
+    .forEach(x => x.classList.toggle("on", x === btn));
+  document.querySelectorAll("#settings-page .sp-section-body").forEach(s => {
+    s.style.display = s.dataset.section === btn.dataset.section ? "" : "none";
+  });
+  const label = btn.querySelector("span");
+  $("sp-title").textContent = label ? label.textContent : btn.textContent.trim();
+  /* 模型页不显示任何说明性文字（含头部描述）: 按用户要求清空并隐藏 */
+  const descEl = $("sp-desc");
+  if (descEl) {
+    const desc = btn.dataset.section === "models" ? "" : t("settings_page.desc_" + btn.dataset.section);
+    descEl.textContent = desc;
+    descEl.style.display = desc ? "" : "none";
+  }
+}
+document.querySelectorAll("#settings-modal .nav-item").forEach(b => {
+  b.onclick = () => syncSettingsSection(b);
 });
 document.addEventListener("keydown", ev => {
-  if ($("pane").dataset.view !== "settings") return;
+  const m = $("settings-modal");
+  if (!m || !m.classList.contains("open")) return;
   if (ev.key === "Escape") { ev.preventDefault(); closeSettings(); }
 });
 

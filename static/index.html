@@ -14,7 +14,7 @@
 <script src="/static/vendor/highlight.min.js"></script>
 <link rel="stylesheet" href="/static/vendor/katex.min.css">
 <script src="/static/vendor/katex.min.js"></script>
-<link rel="stylesheet" href="/static/app.css?v=20261101b"><link rel="stylesheet" href="/static/pet.css?v=20260925c">
+<link rel="stylesheet" href="/static/app.css?v=20261212p"><link rel="stylesheet" href="/static/pet.css?v=20261212f">
 </head>
 <body>
 
@@ -59,20 +59,10 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
     <span data-i18n="index.t002">搜索</span><kbd>Ctrl+K</kbd>
   </button>
-  <button class="menu-item js-open-settings" id="btn-open-settings">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1.03 1.56V21a2 2 0 11-4 0v-.09a1.7 1.7 0 00-1.11-1.56 1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.7 1.7 0 00.34-1.87 1.7 1.7 0 00-1.56-1.03H3a2 2 0 110-4h.09a1.7 1.7 0 001.56-1.11 1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06a1.7 1.7 0 001.87.34h.08a1.7 1.7 0 001.03-1.56V3a2 2 0 114 0v.09a1.7 1.7 0 001.03 1.56 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06a1.7 1.7 0 00-.34 1.87v.08a1.7 1.7 0 001.56 1.03H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.51 1.03z"/></svg>
-    <span data-i18n="index.t003">设置</span>
+  <button class="menu-item" id="btn-archive">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a2 2 0 002 2h10a2 2 0 002-2V8M10 12h4"/></svg>
+    <span data-i18n="index.attr005">归档</span>
   </button>
-
-  <div id="side-tabs-row">
-    <div class="seg">
-      <button id="tab-group"><span data-i18n="index.t004">分组</span></button>
-      <button id="tab-project" class="on"><span data-i18n="index.t005">项目</span></button>
-    </div>
-    <div class="seg-acts">
-      <button id="tab-archive" class="seg-act" data-tip="归档" aria-label="归档" data-i18n-aria-label="index.attr005"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a2 2 0 002 2h10a2 2 0 002-2V8M10 12h4"/></svg></button>
-    </div>
-  </div>
 
   <div id="search-box"><span id="search-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg></span><input id="search-input" type="text" placeholder="搜索标题 / 项目 / 正文…" data-i18n-placeholder="index.attr006"><button id="search-clear" type="button" data-tip="清空搜索" aria-label="清空搜索" data-i18n-aria-label="index.attr007"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
 
@@ -123,68 +113,16 @@
 
   </div>
 
-  <!-- 设置导航（进入设置页时替换会话列表, 新设置项往这里加） -->
-  <div id="side-settings">
-    <button class="menu-item" id="btn-settings-back">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-      <span data-i18n="index.t007">返回会话</span>
-    </button>
-    <div class="list-label"><span data-i18n="index.t008">设置</span></div>
-    <button class="menu-item nav-item on" data-section="appearance">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 100 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.2 0-1.1.9-2 2-2h2.4A4.9 4.9 0 0021 11c-.5-4.5-4.3-8-9-8z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7.5" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg>
-      <span data-i18n="index.t009">外观</span>
-    </button>
-    <button class="menu-item nav-item" data-section="notify">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 01-3.4 0"/></svg>
-      <span data-i18n="index.t010">通知</span>
-    </button>
-    <button class="menu-item nav-item" data-section="pets">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 8.4 4.4 3.8l4.9 2.9M17.8 8.4l1.8-4.6-4.9 2.9"/><circle cx="12" cy="13.2" r="6.4"/><circle cx="9.7" cy="12.8" r=".5" fill="currentColor"/><circle cx="14.3" cy="12.8" r=".5" fill="currentColor"/><path d="M10.8 15.4c.7.6 1.7.6 2.4 0"/></svg>
-      <span data-i18n="index.t011">桌宠</span>
-    </button>
-    <button class="menu-item nav-item" data-section="models">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M4 9h16M4 15h16M15 4v16"/></svg>
-      <span data-i18n="index.t012">模型</span>
-    </button>
-    <button class="menu-item nav-item" data-section="behavior">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
-      <span data-i18n="index.t013">行为</span>
-    </button>
-    <button class="menu-item nav-item" data-section="mcp">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="6" rx="2"/><rect x="2" y="15" width="20" height="6" rx="2"/><path d="M6 9v3a1 1 0 001 1h10a1 1 0 001-1V9M6 18h.01M18 18h.01"/></svg>
-      MCP
-    </button>
-    <button class="menu-item nav-item" data-section="skills">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4L4.2 7.7l5.4-.8z"/></svg>
-      Skills
-    </button>
-    <button class="menu-item nav-item" data-section="memory">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a4 4 0 00-4 4c-1.7 0-3 1.6-3 3.5S6.3 16 8 16h8c1.7 0 3-1.6 3-3.5S17.7 9 16 9a4 4 0 00-4-4z"/><path d="M9 19h.01M12 20h.01M15 19h.01"/></svg>
-      <span data-i18n="index.t014">记忆</span>
-    </button>
-    <button class="menu-item nav-item" data-section="config">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>
-      <span data-i18n="index.t015">配置</span>
-    </button>
-    <button class="menu-item nav-item" data-section="about">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
-      <span data-i18n="index.t016">关于</span>
-    </button>
-  </div>
 
   <div class="side-bottom">
-    <span class="avatar">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c1.2-3.4 4-5 7-5s5.8 1.6 7 5"/></svg>
-    </span>
-    <span id="conn-state"><span class="dot"></span><span id="conn-text"><span data-i18n="index.t017">连接中…</span></span></span>
-    <button class="icon-btn" id="btn-music" data-tip="摸鱼电台">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+    <button class="icon-btn js-open-settings" id="btn-settings" data-tip="设置">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1.03 1.56V21a2 2 0 11-4 0v-.09a1.7 1.7 0 00-1.11-1.56 1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.7 1.7 0 00.34-1.87 1.7 1.7 0 00-1.56-1.03H3a2 2 0 110-4h.09a1.7 1.7 0 001.56-1.11 1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06a1.7 1.7 0 001.87.34h.08a1.7 1.7 0 001.03-1.56V3a2 2 0 114 0v.09a1.7 1.7 0 001.03 1.56 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06a1.7 1.7 0 00-.34 1.87v.08a1.7 1.7 0 001.56 1.03H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.51 1.03z"/></svg>
     </button>
     <button class="icon-btn" id="btn-pet" data-tip="桌宠" hidden>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 8.4 4.4 3.8l4.9 2.9M17.8 8.4l1.8-4.6-4.9 2.9"/><circle cx="12" cy="13.2" r="6.4"/><circle cx="9.7" cy="12.8" r=".5" fill="currentColor"/><circle cx="14.3" cy="12.8" r=".5" fill="currentColor"/><path d="M10.8 15.4c.7.6 1.7.6 2.4 0"/></svg>
     </button>
-    <button class="icon-btn js-open-settings" id="btn-settings" data-tip="设置">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1.03 1.56V21a2 2 0 11-4 0v-.09a1.7 1.7 0 00-1.11-1.56 1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.7 1.7 0 00.34-1.87 1.7 1.7 0 00-1.56-1.03H3a2 2 0 110-4h.09a1.7 1.7 0 001.56-1.11 1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06a1.7 1.7 0 001.87.34h.08a1.7 1.7 0 001.03-1.56V3a2 2 0 114 0v.09a1.7 1.7 0 001.03 1.56 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06a1.7 1.7 0 00-.34 1.87v.08a1.7 1.7 0 001.56 1.03H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.51 1.03z"/></svg>
+    <button class="icon-btn" id="btn-music" data-tip="摸鱼电台">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
     </button>
   </div>
   <!-- 拖拽调宽手柄: 贴右边缘的透明竖条, 拖动改 --side-w, 双击复位 -->
@@ -194,15 +132,16 @@
 <!-- ============ 右侧主区 ============ -->
 <div id="pane">
   <header id="doc-header">
-    <span id="doc-title"><span data-i18n="index.t018">未命名任务</span></span>
-    <button id="doc-more" type="button" data-tip="标题操作" aria-label="标题操作" hidden>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>
-    </button>
     <span class="ws-tag" id="ws-tag">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
       <span id="ws-tag-text">workplace</span>
     </span>
+    <span class="doc-sep" aria-hidden="true">/</span>
+    <span id="doc-title"><span data-i18n="index.t018">未命名任务</span></span>
     <span class="spacer"></span>
+    <button id="doc-more" type="button" class="icon-btn" data-tip="标题操作" aria-label="标题操作" hidden>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
     <button type="button" class="icon-btn" id="btn-zen" data-tip="禅模式（Ctrl+Alt+Z）" style="display:none">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 9V5a1 1 0 011-1h4M15 4h4a1 1 0 011 1v4M20 15v4a1 1 0 01-1 1h-4M9 20H5a1 1 0 01-1-1v-4"/></svg>
     </button>
@@ -320,6 +259,26 @@
     </button>
   </aside>
 
+  <!-- ============ 右侧文件预览面板（点击聊天区文件名/行号在分栏直接查看） ============ -->
+  <aside id="file-panel">
+    <div id="file-resize" data-tip="拖动调整宽度，双击复位"></div>
+    <div id="file-head">
+      <span class="fp-badge" id="file-badge"></span>
+      <div class="fp-titles">
+        <span id="file-name"></span>
+        <span id="file-rel"></span>
+      </div>
+      <span class="fp-lines" id="file-lines" hidden></span>
+      <button type="button" id="file-copy-path" data-tip="复制路径">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+      </button>
+      <button type="button" id="file-close" data-tip="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="file-body"></div>
+  </aside>
+
     <!-- ============ 初始化引导页 = 欢迎页: 全屏只显示这张卡片 ============ -->
     <div id="onboarding-page">
       <div class="ob-card">
@@ -350,10 +309,62 @@
       </div>
     </div>
 
-    <!-- ============ 设置页（独立视图, 便于后续扩展） ============ -->
-    <div id="settings-page">
+    <!-- ============ 设置弹窗: 遮罩 + 居中双栏卡片（左导航右内容, 参考 Anthropic 桌面端做法） ============ -->
+    <div id="settings-modal">
+    <div id="settings-page" role="dialog" aria-modal="true">
+      <nav class="sp-nav">
+        <div class="list-label"><span data-i18n="index.t008">设置</span></div>
+        <button class="menu-item nav-item on" data-section="appearance">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 100 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.2 0-1.1.9-2 2-2h2.4A4.9 4.9 0 0021 11c-.5-4.5-4.3-8-9-8z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7.5" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg>
+          <span data-i18n="index.t009">外观</span>
+        </button>
+        <button class="menu-item nav-item" data-section="notify">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 01-3.4 0"/></svg>
+          <span data-i18n="index.t010">通知</span>
+        </button>
+        <button class="menu-item nav-item" data-section="pets">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 8.4 4.4 3.8l4.9 2.9M17.8 8.4l1.8-4.6-4.9 2.9"/><circle cx="12" cy="13.2" r="6.4"/><circle cx="9.7" cy="12.8" r=".5" fill="currentColor"/><circle cx="14.3" cy="12.8" r=".5" fill="currentColor"/><path d="M10.8 15.4c.7.6 1.7.6 2.4 0"/></svg>
+          <span data-i18n="index.t011">桌宠</span>
+        </button>
+        <button class="menu-item nav-item" data-section="models">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M4 9h16M4 15h16M15 4v16"/></svg>
+          <span data-i18n="index.t012">模型</span>
+        </button>
+        <button class="menu-item nav-item" data-section="behavior">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+          <span data-i18n="index.t013">行为</span>
+        </button>
+        <button class="menu-item nav-item" data-section="mcp">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="6" rx="2"/><rect x="2" y="15" width="20" height="6" rx="2"/><path d="M6 9v3a1 1 0 001 1h10a1 1 0 001-1V9M6 18h.01M18 18h.01"/></svg>
+          MCP
+        </button>
+        <button class="menu-item nav-item" data-section="skills">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4L4.2 7.7l5.4-.8z"/></svg>
+          Skills
+        </button>
+        <button class="menu-item nav-item" data-section="memory">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a4 4 0 00-4 4c-1.7 0-3 1.6-3 3.5S6.3 16 8 16h8c1.7 0 3-1.6 3-3.5S17.7 9 16 9a4 4 0 00-4-4z"/><path d="M9 19h.01M12 20h.01M15 19h.01"/></svg>
+          <span data-i18n="index.t014">记忆</span>
+        </button>
+        <button class="menu-item nav-item" data-section="config">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>
+          <span data-i18n="index.t015">配置</span>
+        </button>
+        <button class="menu-item nav-item" data-section="about">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+          <span data-i18n="index.t016">关于</span>
+        </button>
+      </nav>
+      <div class="sp-main">
       <header class="sp-header">
-        <span class="sp-title"><span data-i18n="index.t031">设置</span></span>
+        <div class="sp-head-txt">
+          <span class="sp-title" id="sp-title"><span data-i18n="index.t031">设置</span></span>
+          <div class="sp-desc" id="sp-desc"></div>
+        </div>
+        <span class="sp-spring"></span>
+        <button class="icon-btn" id="btn-settings-close" data-tip="关闭">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2l10 10M12 2L2 12"/></svg>
+        </button>
       </header>
       <div class="sp-body">
         <div class="sp-inner">
@@ -379,16 +390,6 @@
               <span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>
             </button>
           </div>
-      <div class="set-row">
-        <div class="set-info">
-          <div class="set-name"><span data-i18n="index.t039">界面风格</span></div>
-          <div class="set-desc"><span data-i18n="index.t040">默认 / Fluent · 系统云母（Win11 22H2+ 透出系统云母材质；不支持的环境自动回退默认观感）</span></div>
-        </div>
-        <button type="button" class="dd set-dd" id="sel-style">
-          <span class="dd-label"><span data-i18n="index.t041">默认</span></span>
-          <span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>
-        </button>
-      </div>
       <div class="set-row">
         <div class="set-info">
           <div class="set-name"><span data-i18n="index.t042">代码高亮</span></div>
@@ -475,9 +476,9 @@
       <div class="set-row">
         <div class="set-info">
           <div class="set-name"><span data-i18n="index.t062">界面字号</span></div>
-          <div class="set-desc"><span data-i18n="index.t063">整体界面文字大小，像素值 10–24，默认 14，清空恢复默认</span></div>
+          <div class="set-desc"><span data-i18n="index.t063">整体界面文字大小，像素值 10–24，默认 14.5，清空恢复默认</span></div>
         </div>
-        <input id="fs-ui-input" class="hex-input num-input" spellcheck="false" inputmode="decimal" placeholder="14" maxlength="5">
+        <input id="fs-ui-input" class="hex-input num-input" spellcheck="false" inputmode="decimal" placeholder="14.5" maxlength="5">
       </div>
       <div class="set-row">
         <div class="set-info">
@@ -581,14 +582,14 @@
       </div>
       <div class="sp-section-body" data-section="models" style="display:none">
         <div class="sp-section"><span data-i18n="index.t097">模型</span></div>
-        <div class="sp-section-desc"><span data-i18n="index.t098">管理 API 供应商与模型列表；改动停顿后自动保存，立即可在会话中切换</span></div>
-        <div class="prov-layout">
-          <aside class="prov-side">
-            <div id="prov-list"></div>
-            <button type="button" id="btn-add-provider" class="prov-side-add"><span data-i18n="index.t099">＋ 添加供应商</span></button>
-          </aside>
-          <div class="prov-main" id="prov-detail"></div>
+        <div class="prov-picker">
+          <button type="button" class="dd prov-dd" id="sel-provider" aria-label="供应商">
+            <span class="dd-label"><span>选择供应商</span></span>
+            <span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>
+          </button>
+          <button type="button" id="btn-add-provider" class="icon-act"><span data-i18n="index.t099">＋ 添加供应商</span></button>
         </div>
+        <div class="prov-main" id="prov-detail"></div>
         <div class="prov-actions">
           <span id="prov-save-status" class="prov-save-status" aria-live="polite"></span>
         </div>
@@ -665,14 +666,14 @@
       </div>
       <div class="sp-section-body" data-section="mcp" style="display:none">
         <div class="sp-section"><span data-i18n="index.t125">MCP 服务器</span></div>
-        <div class="sp-section-desc"><span data-i18n="index.t126">配置 MCP（Model Context Protocol）服务器，外部工具以 mcp__服务器__工具 的形式接入对话；改动停顿后自动保存并热生效，无需重启</span></div>
-        <div class="prov-layout">
-          <aside class="prov-side">
-            <div id="mcp-list"></div>
-            <button type="button" id="btn-add-mcp" class="prov-side-add"><span data-i18n="index.t127">＋ 添加服务器</span></button>
-          </aside>
-          <div class="prov-main" id="mcp-detail"></div>
+        <div class="prov-picker">
+          <button type="button" class="dd prov-dd" id="sel-mcp" aria-label="MCP 服务器">
+            <span class="dd-label"><span>选择服务器</span></span>
+            <span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>
+          </button>
+          <button type="button" id="btn-add-mcp" class="icon-act"><span data-i18n="index.t127">＋ 添加服务器</span></button>
         </div>
+        <div class="prov-main" id="mcp-detail"></div>
         <div class="prov-actions">
           <span id="mcp-save-status" class="prov-save-status" aria-live="polite"></span>
           <button type="button" class="icon-act" id="btn-mcp-reload"><span data-i18n="index.t128">重连全部</span></button>
@@ -732,6 +733,8 @@
       </div>
         </div>
       </div>
+    </div>
+        </div>
     </div>
 </div>
 
@@ -806,21 +809,21 @@
        两者顶层自执行, 刻意放在 app.js 之后)
      → bubbles/msg-extras/ws-handlers(WS分派+全部处理器) → music/pet。
      后续拆分见 README「代码组织与拆分路线」; ?v= 手动 bump 双保险 -->
-<script src="/static/i18n/zh.js?v=20261021a" defer></script>
-<script src="/static/i18n/en.js?v=20261021a" defer></script>
+<script src="/static/i18n/zh.js?v=20261212o" defer></script>
+<script src="/static/i18n/en.js?v=20261212o" defer></script>
 <script src="/static/i18n/i18n.js?v=20261020b" defer></script>
 <script src="/static/ui-dialogs.js?v=20261010a" defer></script>
 <script src="/static/tooltip.js?v=20261010a" defer></script>
 <script src="/static/notify.js?v=20261010a" defer></script>
-<script src="/static/app.js?v=20261101b" defer></script>
-<script src="/static/settings-extras.js?v=20261010a" defer></script>
-<script src="/static/bubbles.js?v=20261010a" defer></script>
-<script src="/static/msg-extras.js?v=20261020a" defer></script>
-<script src="/static/ws-handlers.js?v=20261031o" defer></script>
-<script src="/static/sidebar.js?v=20261021b" defer></script>
-<script src="/static/settings-page.js?v=20261031a" defer></script>
-<script src="/static/desktop.js?v=20261020c" defer></script>
-<script src="/static/music.js?v=20261019c" defer></script>
-<script src="/static/pet.js?v=20260926a" defer></script>
+<script src="/static/app.js?v=20261212n" defer></script>
+<script src="/static/settings-extras.js?v=20261212h" defer></script>
+<script src="/static/bubbles.js?v=20261211a" defer></script>
+<script src="/static/msg-extras.js?v=20261207d" defer></script>
+<script src="/static/ws-handlers.js?v=20261212n" defer></script>
+<script src="/static/sidebar.js?v=20261212e" defer></script>
+<script src="/static/settings-page.js?v=20261212q" defer></script>
+<script src="/static/desktop.js?v=20261212c" defer></script>
+<script src="/static/music.js?v=20261212a" defer></script>
+<script src="/static/pet.js?v=20261211a" defer></script>
 </body>
 </html>

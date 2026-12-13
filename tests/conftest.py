@@ -36,6 +36,23 @@ def _force_zh_language(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_session_store(monkeypatch, tmp_path):
+    """会话存储全局隔离: server.store / _pending_sessions / _sessions 一律指向 tmp。
+
+    真实事故(2026-12-12): 用例只要碰到 POST /api/sessions 而没挂局部
+    isolated_store（如 test_server 的 id 格式用例）, 「创建即固化模型」就在
+    POST 时往用户真实 ~/.aulos/sessions 写一个"只有 model 记录"的会话文件
+    ——跑一次测试, 桌面端侧栏平白多出"未命名任务"。
+    autouse 全局兜底; 各文件自己的 isolated_store 更晚 monkeypatch, 仍优先生效。"""
+    from aulos.storage import SessionStore
+    fake = SessionStore(storage_dir=tmp_path / "sessions")
+    monkeypatch.setattr(server, "store", fake)
+    monkeypatch.setattr(server, "_pending_sessions", set())
+    monkeypatch.setattr(server, "_sessions", {})
+    return fake
+
+
+@pytest.fixture(autouse=True)
 def _no_user_mcp_in_tools():
     """测试进程内全局 TOOLS 不携带用户真实 MCP 工具。
 

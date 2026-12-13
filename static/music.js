@@ -943,9 +943,16 @@
     savePref();
     toastFn({ order: t("music.086"), one: t("music.087"), shuffle: t("music.088") }[mstate.mode]);
   };
-  $("music-vol").value = pref.vol ?? 70;
-  $("music-vol").oninput = (ev) => {
+  const volEl = $("music-vol");
+  const syncVolTrack = (v) => {
+    const pct = Math.max(0, Math.min(100, Number(v) || 0));
+    volEl.style.setProperty("--vol", pct + "%");
+  };
+  volEl.value = pref.vol ?? 70;
+  syncVolTrack(volEl.value);
+  volEl.oninput = (ev) => {
     getAudio().volume = ev.target.value / 100;
+    syncVolTrack(ev.target.value);
     savePref();
   };
   $$("#music-panel .mp-tabs > button[data-tab]").forEach(b => {
@@ -967,7 +974,7 @@
     input.value = "";
     syncMusicClear();
     $("music-search-results").innerHTML =
-      t("music.089", { p0: mstate.src === "bili" ? "B站视频只取音轨, 画面不进电台" : "搜歌名 / 歌手" });
+      t("music.089", { p0: mstate.src === "bili" ? t("music.122") : t("music.123") });
     input.focus();
   };
   /* 搜索来源切换: 网易云 / B站。切来源时清空结果, 换 placeholder */
@@ -983,7 +990,7 @@
         ? t("music.090")
         : t("music.091");
       $("music-search-results").innerHTML =
-        t("music.092", { p0: mstate.src === "bili" ? "B站视频只取音轨, 画面不进电台" : "搜歌名 / 歌手" });
+        t("music.092", { p0: mstate.src === "bili" ? t("music.122") : t("music.123") });
     };
   });
   /* ---- 进度条: 拖拽 + 点击 + 键盘 ----

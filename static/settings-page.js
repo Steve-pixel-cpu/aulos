@@ -45,7 +45,16 @@ const langDd = makeDropdown($("sel-lang"), {
   items: LANG_ITEMS, value: "zh",   // 真值由 loadSettings 回显（异步 fetch 后）
   onChange: async v => {
     const s = await saveSettings({ language: v });  // 失败: toast+回显真值
-    if (s && s.language) applyLanguageHot(s.language);   // 热切换, 不 reload
+    if (s && s.language) applyLanguageHot(s.language); {   // 热切换, 不 reload
+      // 弹窗开着时同步刷新头部大标题与已渲染的动态文案（记忆卡分类胶囊等）
+      const m = $("settings-modal");
+      if (m.classList.contains("open")) {
+        const cur = m.querySelector(".nav-item.on") || m.querySelector(".nav-item");
+        if (cur) syncSettingsSection(cur);
+        const memList = $("mem-list");
+        if (typeof loadMemories === "function" && memList && memList.children.length) loadMemories();
+      }
+    }
   },
 });
 window.__langDd = langDd;   // loadSettings 回显钩子（先例: __zenDd）
@@ -64,73 +73,27 @@ window.__resyncSettingsDropdowns = () => {
   const mtd = [];
   if (typeof modeDd !== "undefined") mtd.push(modeDd);   // app.js 顶栏下拉(词法环境共享)
   if (typeof thinkDd !== "undefined") mtd.push(thinkDd);
-  for (const dd of [...mtd, themeDd, langDd, styleDd, hlDd, densityDd, msgstyleDd, zenDd, soundDd, desktopDd]) {
+  for (const dd of [...mtd, themeDd, langDd, hlDd, densityDd, msgstyleDd, zenDd, soundDd, desktopDd, memCatDd]) {
     try { dd.syncLabel ? dd.syncLabel() : dd.setValue(dd.value); } catch (e) { /* 容错: 单个失败不阻塞其余 */ }
   }
 };
 
-/* ---------- 界面风格: 默认 / Fluent · 系统云母 ---------- */
+/* ---------- 界面风格: 入口已移除(20261212), 只用默认主题 ----------
+ * fluent/云母的 CSS 与壳桥代码保留但不再进入; 这里只负责清掉存量键
+ * (开机页读同一键, 不清会残留) 并确保壳侧云母是关闭状态 */
 const STYLE_KEY = "xc-style";
-function stylePref() {
-  const v = localStorage.getItem(STYLE_KEY);
-  // 老值迁移: 纯 Fluent Design 选项已删, 存过 "fluent" 的自动升级为云母
-  if (v === "fluent") return "fluent-mica";
-  return v === "fluent-mica" ? v : "default";
-}
-function applyStyle() {
-  const de = document.documentElement;
-  // 云母模式复用 fluent 基座(字体/令牌/圆角), 其上再叠 data-mica 让出系统云母
-  if (stylePref() === "fluent-mica") de.dataset.style = "fluent";
-  else delete de.dataset.style;
-}
-/* 云母模式: Tauri 壳 (DWM 命令) 或 Electron 壳 (aulosSetMica 桥) 都可开真
- * 系统云母 (DWM 壁纸采样垫底)。前端只挂 data-mica 标记 + 通知壳; CSS 把
- * 大面积区域转透明让出底层, 内容卡片转实底——Win11 原生应用"实卡坐云母"
- * 的语言。确认制: 壳回传"确实开了"才挂标记——浏览器 / 老系统 / 无壳环境
- * 拿不到确认 → 纯 CSS Fluent 观感, 不残留半透明发白。
- * syncMica 幂等, 深浅主题切换时重申（壳侧明暗要跟随）。 */
+localStorage.removeItem(STYLE_KEY);
 function tauriInvoke(cmd, payload) {
   const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
   if (!inv) return Promise.reject(new Error("no tauri"));
   return inv(cmd, payload);
 }
 function syncMica() {
-  const de = document.documentElement;
-  const want = stylePref() === "fluent-mica";
   const dark = resolvedTheme() === "dark";
-  if (!want) {
-    delete de.dataset.mica;
-    tauriInvoke("set_mica", { on: false, dark }).catch(() => {});
-    if (window.aulosSetMica) window.aulosSetMica(false).catch(() => {});
-    return;
-  }
-  // 确认制: 壳真开成功才挂 data-mica——浏览器/老系统拿不到确认,
-  // 前端保持纯 CSS Fluent(半透明 acrylic), 不会出现"半透明但无云母"的发白态
-  // 两壳互斥(不可能同时存在), 按在场的桥走
-  const confirmP = window.__TAURI_INTERNALS__
-    ? tauriInvoke("set_mica", { on: true, dark }).catch(() => false)
-    : window.aulosSetMica
-      ? window.aulosSetMica(true).catch(() => false)
-      : Promise.resolve(false);
-  confirmP.then((ok) => {
-    if (ok) de.dataset.mica = "1";
-    else delete de.dataset.mica;
-  });
+  delete document.documentElement.dataset.mica;
+  tauriInvoke("set_mica", { on: false, dark }).catch(() => {});
+  if (window.aulosSetMica) window.aulosSetMica(false).catch(() => {});
 }
-const STYLE_ITEMS = () => [
-  { value: "default", label: t("settings_page.005") },
-  { value: "fluent-mica", label: t("settings_page.006") },
-];
-const styleDd = makeDropdown($("sel-style"), {
-  items: STYLE_ITEMS, value: stylePref(),
-  onChange: v => {
-    localStorage.setItem(STYLE_KEY, v);
-    applyStyle();
-    syncMica();
-    if (window.mirrorAppearance) window.mirrorAppearance();
-  },
-});
-applyStyle();
 syncMica();
 
 /* ---------- 代码高亮主题: 默认跟随深浅主题, 或指定一套预设配色 ---------- */
@@ -282,7 +245,7 @@ $("btn-notify-test").onclick = () => {
 const ACCENT_KEY = "xc-accent";
 const ACCENT_CUSTOM_KEY = "xc-accent-custom";
 const ACCENTS = [   // name 经 accentName() 现取: 数组本身只存颜色与 id
-  { id: "gray",   dark: "#b9bec7", light: "#757b85" },
+  { id: "gray",   dark: "#b9bec7", light: "#18181b" },
   { id: "blue",   dark: "#6aa6ff", light: "#2f6fd6" },
   { id: "violet", dark: "#8b80f9", light: "#6a5be0" },
   { id: "green",  dark: "#4ade80", light: "#17803b" },
@@ -512,23 +475,25 @@ mqDark.addEventListener("change", () => {
  * 两个键、两个变量, 互不影响。 */
 const FS_UI_KEY = "xc-fs-ui";
 const FS_CHAT_KEY = "xc-fs-chat";
-const FS_UI_BASE = 14;      // CSS 基准: 界面基础字号
-const FS_CHAT_BASE = 14;    // CSS 基准: 聊天内容基础字号
+const FS_UI_BASE = 14;        // CSS 基准: 界面基础字号
+const FS_CHAT_BASE = 14;      // CSS 基准: 聊天内容基础字号
+const FS_UI_DEFAULT = 14.5;   // 出厂默认界面字号
+const FS_CHAT_DEFAULT = 14;   // 出厂默认聊天字号
 const FS_UI_RANGE = [10, 24];
 const FS_CHAT_RANGE = [10, 24];
-function fsPref(key, base, range) {
+function fsPref(key, fallback, range) {
   const v = parseFloat(localStorage.getItem(key));
-  return Number.isFinite(v) && v >= range[0] && v <= range[1] ? v : base;
+  return Number.isFinite(v) && v >= range[0] && v <= range[1] ? v : fallback;
 }
-function fsUiPref()   { return fsPref(FS_UI_KEY, FS_UI_BASE, FS_UI_RANGE); }
-function fsChatPref() { return fsPref(FS_CHAT_KEY, FS_CHAT_BASE, FS_CHAT_RANGE); }
+function fsUiPref()   { return fsPref(FS_UI_KEY, FS_UI_DEFAULT, FS_UI_RANGE); }
+function fsChatPref() { return fsPref(FS_CHAT_KEY, FS_CHAT_DEFAULT, FS_CHAT_RANGE); }
 function applyFontSize() {
   const st = document.documentElement.style;
   st.setProperty("--fs-ui", (fsUiPref() / FS_UI_BASE).toFixed(4));
   st.setProperty("--fs-chat", (fsChatPref() / FS_CHAT_BASE).toFixed(4));
 }
 /* 输入即时生效; 清空或非法值在失焦时回退默认并回显 */
-function bindFsInput(inpId, key, base, range) {
+function bindFsInput(inpId, key, fallback, range) {
   const inp = $(inpId);
   inp.addEventListener("input", () => {
     const v = parseFloat(inp.value.trim());
@@ -543,13 +508,13 @@ function bindFsInput(inpId, key, base, range) {
   inp.addEventListener("blur", () => {
     const v = parseFloat(inp.value.trim());
     if (!(Number.isFinite(v) && v >= range[0] && v <= range[1])) localStorage.removeItem(key);
-    inp.value = String(fsPref(key, base, range));
+    inp.value = String(fsPref(key, fallback, range));
     inp.classList.remove("invalid");
     applyFontSize();
   });
 }
-bindFsInput("fs-ui-input", FS_UI_KEY, FS_UI_BASE, FS_UI_RANGE);
-bindFsInput("fs-code-input", FS_CHAT_KEY, FS_CHAT_BASE, FS_CHAT_RANGE);
+bindFsInput("fs-ui-input", FS_UI_KEY, FS_UI_DEFAULT, FS_UI_RANGE);
+bindFsInput("fs-code-input", FS_CHAT_KEY, FS_CHAT_DEFAULT, FS_CHAT_RANGE);
 applyFontSize();
 
 /* ---------- 壁纸亮度: 0-100 滑块, 50=默认观感, 持久化 localStorage ----------
@@ -577,9 +542,16 @@ function applyBgBrightness() {
   inp.addEventListener("input", () => {
     const v = Math.round(parseFloat(inp.value));
     localStorage.setItem(BG_BRIGHT_KEY, String(v));
+    inp.style.setProperty("--val", ((v - inp.min) / (inp.max - inp.min) * 100).toFixed(1) + "%");
     applyBgBrightness();
   });
   inp.addEventListener("keydown", ev => ev.stopPropagation()); // 别冒泡成全局快捷键
+}
+/* 滑轨填充同步: .set-row range 用 --val 画 accent 已过段(黑条替换, 20261211) */
+{
+  const sync = (el) => el && el.style.setProperty("--val",
+    ((el.value - el.min) / (el.max - el.min) * 100).toFixed(1) + "%");
+  document.querySelectorAll('.set-row input[type="range"]').forEach(sync);
 }
 applyBgBrightness();
 
@@ -666,34 +638,25 @@ async function loadMcpServers() {
     mcpDirty = false;
   } catch (e) { console.error("加载 MCP 配置失败", e); }
 }
-/* 左栏列表项: 名称 + 连接状态点（绿=已连接, 红=失败, 灰=未连） */
-function buildMcpItem(name) {
-  const item = document.createElement("button");
-  item.type = "button";
-  item.className = "prov-item" + (name === mcpSelected ? " on" : "");
-  item.dataset.id = name;
-  const label = document.createElement("span");
-  label.className = "prov-item-name";
-  label.textContent = name;
-  const dot = document.createElement("i");
-  const st = mcpStatusOf(name)?.status;
-  dot.className = "dot" + (st === "connected" ? " on" : st === "failed" ? " bad" : "");
-  if (st === "failed") {
-    const err = mcpStatusOf(name)?.error || "";
-    dot.title = err;
-    label.title = `${name} — ${err}`;
-  } else {
-    dot.title = st === "connected" ? t("settings_page.043") : t("settings_page.044");
-  }
-  item.append(label, dot);
-  item.onclick = () => {
-    if (mcpSelected === name) return;
-    mcpSelected = name;
-    document.querySelectorAll("#mcp-list .prov-item")
-      .forEach(x => x.classList.toggle("on", x === item));
+/* MCP 服务器选择: 详情卡上方的下拉框（原左栏服务器列表已移除） */
+const mcpDd = makeDropdown($("sel-mcp"), {
+  items: [],
+  value: "",
+  onChange: v => {
+    if (mcpSelected === v) return;
+    mcpSelected = v;
     renderMcpDetail();
-  };
-  return item;
+  },
+});
+/* 下拉选项: 名称 + 连接状态圆点（绿=已连接, 红=失败, 灰=未连接） */
+function mcpOptions() {
+  return Object.keys(mcpCfg.mcpServers).map(name => {
+    const st = mcpStatusOf(name);
+    const status = st?.status;
+    const tip = status === "failed" ? `${name} — ${st.error || ""}` : name;
+    const icon = `<i class="dot${status === "connected" ? " on" : status === "failed" ? " bad" : ""}" title="${escapeHtml(tip)}"></i>`;
+    return { value: name, label: name, icon };
+  });
 }
 /* 单行字段: label + input（存取都走 spec 对象, 变更即标脏） */
 function renderMcpDetail() {
@@ -792,22 +755,23 @@ function renderMcpDetail() {
   const typeField = document.createElement("div");
   typeField.className = "prov-field";
   typeField.innerHTML = t("settings_page.056");
-  const typeSel = document.createElement("select");
-  typeSel.className = "set-input";
-  for (const [val, label] of [
-    ["stdio", t("settings_page.057")],
-    ["http", t("settings_page.058")],
-    ["sse", t("settings_page.059")],
-  ]) {
-    const o = document.createElement("option");
-    o.value = val; o.textContent = label;
-    typeSel.appendChild(o);
-  }
-  typeSel.value = transport;
-  typeSel.addEventListener("change", () => {
-    spec.type = typeSel.value;
-    renderMcpDetail();   // 字段集随类型切换（command/url 二选一）
-    scheduleMcpSave();
+  /* 传输类型下拉: 用应用统一的自定义 dd（原生 select 弹层风格不符） */
+  const typeSel = document.createElement("button");
+  typeSel.type = "button";
+  typeSel.className = "dd set-dd mem-cat-dd prov-field-dd";
+  typeSel.innerHTML = '<span class="dd-label"></span>' + `<span class="dd-chev"><svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l3.5 3.5L8 1"/></svg></span>`;
+  makeDropdown(typeSel, {
+    items: () => [
+      { value: "stdio", label: t("settings_page.057") },
+      { value: "http", label: t("settings_page.058") },
+      { value: "sse", label: t("settings_page.059") },
+    ],
+    value: transport,
+    onChange: v => {
+      spec.type = v;
+      renderMcpDetail();   // 字段集随类型切换（command/url 二选一）
+      scheduleMcpSave();
+    },
   });
   typeField.appendChild(typeSel);
   grid.appendChild(typeField);
@@ -914,12 +878,10 @@ function renderMcpDetail() {
   wrap.appendChild(card);
 }
 function renderMcpSettings() {
-  const list = $("mcp-list");
-  if (!list) return;
+  if (!$("mcp-detail")) return;
   const names = Object.keys(mcpCfg.mcpServers);
   if (mcpSelected == null || !names.includes(mcpSelected)) mcpSelected = names[0] ?? null;
-  list.innerHTML = "";
-  for (const n of names) list.appendChild(buildMcpItem(n));
+  mcpDd.setItems(mcpOptions(), mcpSelected);
   renderMcpDetail();
 }
 $("btn-add-mcp").onclick = () => {
@@ -954,6 +916,20 @@ $("btn-mcp-reload").onclick = async () => {
   }
 };
 
+/* ============================================================
+ * 视觉归组: 每节里连续的 .set-row 包进同一张 .set-card 圆角卡片
+ * （参考桌面端设置的分块卡片; 动态内容都注入专用容器如 #prov-list,
+ *   不会漏包, 故仅在开场做一次）
+ * ============================================================ */
+document.querySelectorAll("#settings-page .sp-section-body").forEach(body => {
+  let card = null;
+  [...body.children].forEach(el => {
+    if (!el.classList.contains("set-row")) { card = null; return; }
+    if (!card) { card = document.createElement("div"); card.className = "set-card"; el.before(card); }
+    card.appendChild(el);
+  });
+});
+
 function openSettings() {
   themeDd.setValue(themePref());   // 每次打开回显当前值
   $("fs-ui-input").value = String(fsUiPref());
@@ -971,15 +947,18 @@ function openSettings() {
   loadSkills();                                   // 拉取已装技能并渲染
   skillStatus("");                                // 清掉上次的安装状态
   loadMemories();                                 // 拉取记忆并渲染
-  $("sidebar").classList.add("settings-view");
-  $("pane").dataset.view = "settings";
-  syncZenUi();   // 视图切换: 禅模式按钮只在聊天视图显示
+  $("settings-modal").classList.add("open");
+  const cur = document.querySelector("#settings-modal .nav-item.on")
+    || document.querySelector("#settings-modal .nav-item");
+  if (cur) syncSettingsSection(cur);   // 回显当前节 + 标题（语言切换后重取词）
 }
 function closeSettings() {
-  $("sidebar").classList.remove("settings-view");
-  $("pane").dataset.view = "chat";
-  syncZenUi();
+  $("settings-modal").classList.remove("open");
   $("input").focus();
 }
 document.querySelectorAll(".js-open-settings").forEach(b => { b.onclick = openSettings; });
-$("btn-settings-back").onclick = closeSettings;
+$("btn-settings-close").onclick = closeSettings;
+/* 点遮罩空白处关闭（mousedown 判定, 防止从弹窗内拖选到外部时误关） */
+$("settings-modal").addEventListener("mousedown", ev => {
+  if (ev.target === ev.currentTarget) closeSettings();
+});

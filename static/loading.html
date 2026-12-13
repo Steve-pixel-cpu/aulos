@@ -48,9 +48,7 @@
      __micaP.then(function(ok){if(ok)document.documentElement.classList.add("fluent-mica","data-mica");});
    }catch(e){}
    /* 强调色跟随设置(xc-accent 预设挂 data-accent 走 CSS; custom/壁纸自动色
-    * 取 hex 直接内联 --accent, 进度条/光晕即随用户强调色变化)。
-    * de = documentElement, 本 IIFE 此前未定义过——2026-11-01 实测: 未定义
-    * 使整段抛 ReferenceError 被 try 吞掉, 强调色从未生效 */
+    * 取 hex 直接内联 --accent, 声学桥/声波/进度条即随用户强调色变化) */
    try{
      var de=document.documentElement;
      var acc=localStorage.getItem("xc-accent")||"gray";
@@ -63,185 +61,360 @@
 <style>
   :root {
     color-scheme: dark light;
-    /* 强调色缺省(琥珀): 无 xc-accent 或 gray 时进度条/光晕/logo 阴影的底色 */
-    --accent: #d97706;
+    /* 缺省强调色: 冰蓝冷光(呼应全新几何双管声波图标, 无 xc-accent 或 gray 时生效) */
+    --accent: #3b76e0;
   }
-  /* 强调色预设: 与 app.css 同色值(浅主题档——loading 页只有进度条/光晕/
-   * logo 阴影三处消费, 不需要 deep/soft/border 全套, 单值足够) */
+  html.dark {
+    --accent: #6aa6ff;
+  }
+  /* 强调色预设: 与 app.css 浅/深双档对齐 */
   :root[data-accent="blue"]   { --accent: #2f6fd6; }
   :root[data-accent="violet"] { --accent: #6a5be0; }
   :root[data-accent="green"]  { --accent: #17803b; }
   :root[data-accent="orange"] { --accent: #e5622a; }
   :root[data-accent="rose"]   { --accent: #cf3a5c; }
-  html, body { height: 100%; margin: 0; }
+  html.dark[data-accent="blue"]   { --accent: #6aa6ff; }
+  html.dark[data-accent="violet"] { --accent: #8b80f9; }
+  html.dark[data-accent="green"]  { --accent: #4ade80; }
+  html.dark[data-accent="orange"] { --accent: #f28b50; }
+  html.dark[data-accent="rose"]   { --accent: #f47296; }
+
+  html, body { height: 100%; margin: 0; overflow: hidden; }
   body {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 18px; background: #f7f6f3; color: #57534e;
-    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    gap: 18px; background: #fcfcfd; color: #5f6068;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
     user-select: none;
   }
-  html.dark body { background: #191919; color: #d7d3cc; }
-  /* 云母模式让位(xc-style=fluent-mica 且壳确认成功才挂 html.fluent-mica,
-   * 见 head 预置脚本的确认制): 壳侧 DWM 云母已垫底, body 让透明把壁纸采样
-   * 透上来, 与主界面风格连续。确认失败时类不挂, 保持上面实底, 绝不裸透 */
+  html.dark body { background: #0b0c0f; color: #a0a1ab; }
+  /* 云母模式让位(xc-style=fluent-mica 且壳确认成功才挂 html.fluent-mica):
+   * 壳侧 DWM 云母已垫底, body 让透明把壁纸采样透上来, 与主界面风格连续 */
   html.fluent-mica body { background: transparent; }
-  .spin {
-    width: 34px; height: 34px; border-radius: 50%;
-    border: 3px solid #ddd6cb; border-top-color: #b45309;
-    animation: r 0.9s linear infinite;
-  }
-  html.dark .spin { border-color: #333; border-top-color: #d97706; }
-  @keyframes r { to { transform: rotate(360deg); } }
-  .t1 { font-size: 15px; }
-  .t2 { font-size: 12px; color: #a8a29e; }
-  html.dark .t2 { color: #6b6862; }
 
-  /* ---------- 全量开机动画（?boot=min 时整体不渲染, 见 body.min-mode） ---------- */
-  .boot-wrap { display: flex; flex-direction: column; align-items: center; gap: 22px; }
+  /* ---------- 极简回退模式（?boot=min 或 prefers-reduced-motion） ---------- */
+  .spin {
+    width: 32px; height: 32px; border-radius: 50%;
+    border: 2.5px solid #e4e5eb; border-top-color: var(--accent, #3b76e0);
+    animation: r 0.85s linear infinite;
+  }
+  html.dark .spin { border-color: #23242b; border-top-color: var(--accent, #6aa6ff); }
+  @keyframes r { to { transform: rotate(360deg); } }
+  .t1 { font-size: 14.5px; font-weight: 500; color: #1d1d22; }
+  html.dark .t1 { color: #ececf1; }
+  .t2 { font-size: 12px; color: #9a9ba3; }
+  html.dark .t2 { color: #85868f; }
+
+  /* ---------- 全量 SVG 矢量开机动画（纯净无背景色带光晕圈） ---------- */
+  .boot-wrap {
+    position: relative; z-index: 1;
+    display: flex; flex-direction: column; align-items: center; gap: 20px;
+  }
   body.min-mode .boot-wrap { display: none; }
   body.min-mode .spin,
   body.min-mode .t1,
   body.min-mode .t2 { display: block; }
-  /* 背景微光: 页面中央一团极淡暖光随呼吸起伏, 呼应琥珀主色;
-   * 云母模式下同样可见(mixblend 不遮底), 深浅色各自调强度 */
-  .boot-glow {
-    position: fixed; left: 50%; top: 50%; width: 56vmax; height: 56vmax;
-    transform: translate(-50%, -50%);
-    background: radial-gradient(circle, var(--accent, #d97706) 0%, transparent 68%);
-    opacity: .10;
-    animation: glow-breathe 3.2s ease-in-out infinite;
-    pointer-events: none;
+
+  /* 徽标容器: 干净中性微投影, 不叠加彩色外发光圈 */
+  .boot-emblem {
+    position: relative;
+    width: 92px; height: 92px; border-radius: 21px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, .10);
+    animation: emblem-in .65s cubic-bezier(.18, 1, .32, 1) both;
   }
-  @keyframes glow-breathe { 0%,100% { opacity: .055; transform: translate(-50%,-50%) scale(1); } 50% { opacity: .10; transform: translate(-50%,-50%) scale(1.08); } }
+  html.dark .boot-emblem {
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .36);
+  }
+  @keyframes emblem-in {
+    from { opacity: 0; transform: scale(.82) translateY(6px); }
+    to   { opacity: 1; transform: scale(1) translateY(0); }
+  }
+
+  /* 内联 SVG 矢量演绎: 线条流光勾勒 → 银白双管成形 → 声学桥点亮 → 双层声波谐振 */
+  .boot-svg {
+    width: 100%; height: 100%; display: block;
+  }
+  .svg-pipe-trace {
+    fill: none;
+    stroke: color-mix(in srgb, var(--accent, #6aa6ff) 85%, #ffffff);
+    stroke-width: 5.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+    animation: pipe-trace .82s cubic-bezier(.22, 1, .36, 1) .06s forwards;
+  }
+  @keyframes pipe-trace {
+    0%   { stroke-dashoffset: 100; opacity: .95; }
+    68%  { stroke-dashoffset: 0; opacity: .85; }
+    100% { stroke-dashoffset: 0; opacity: 0; }
+  }
+  .svg-pipe-fill {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: 50% 0%;
+    animation: pipe-solid .66s cubic-bezier(.2, 1, .32, 1) .2s forwards;
+  }
+  .svg-pipe-fill.right { animation-delay: .26s; }
+  @keyframes pipe-solid {
+    from { opacity: 0; transform: scaleY(.88); }
+    to   { opacity: 1; transform: scaleY(1); }
+  }
+  .svg-bridge {
+    transform-origin: 256px 292px;
+    animation:
+      bridge-in .58s cubic-bezier(.18, 1, .32, 1) .34s both,
+      bridge-glow 2.6s ease-in-out 1.0s infinite;
+  }
+  @keyframes bridge-in {
+    from { opacity: 0; transform: scaleX(.15); }
+    to   { opacity: 1; transform: scaleX(1); }
+  }
+  @keyframes bridge-glow {
+    0%, 100% { opacity: .88; }
+    50%      { opacity: 1; }
+  }
+  .svg-wave {
+    fill: none;
+    stroke: var(--accent, #6aa6ff);
+    stroke-linecap: round;
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+  }
+  .svg-wave.inner {
+    stroke-width: 14;
+    animation:
+      wave-draw .64s cubic-bezier(.22, 1, .36, 1) .44s forwards,
+      wave-resonance-in 2.4s ease-in-out 1.1s infinite;
+  }
+  .svg-wave.outer {
+    stroke-width: 10.5;
+    animation:
+      wave-draw-outer .68s cubic-bezier(.22, 1, .36, 1) .58s forwards,
+      wave-resonance-out 2.4s ease-in-out 1.34s infinite;
+  }
+  @keyframes wave-draw {
+    from { stroke-dashoffset: 100; opacity: 0; }
+    to   { stroke-dashoffset: 0; opacity: .92; }
+  }
+  @keyframes wave-draw-outer {
+    from { stroke-dashoffset: 100; opacity: 0; }
+    to   { stroke-dashoffset: 0; opacity: .48; }
+  }
+  @keyframes wave-resonance-in {
+    0%, 100% { opacity: .62; stroke-width: 13; }
+    50%      { opacity: 1;   stroke-width: 15.5; }
+  }
+  @keyframes wave-resonance-out {
+    0%, 100% { opacity: .26; stroke-width: 9.5; }
+    50%      { opacity: .68; stroke-width: 12; }
+  }
+  /* 银白双管金属斜向流光扫掠 */
+  .svg-sheen {
+    animation: sheen-sweep 3.8s cubic-bezier(.4, 0, .2, 1) 1.1s infinite;
+  }
+  @keyframes sheen-sweep {
+    0%        { transform: translateX(-340px); opacity: 0; }
+    18%       { opacity: .55; }
+    48%, 100% { transform: translateX(380px); opacity: 0; }
+  }
+
+  /* 用户自定义图标覆盖层: 仅在探测到 aulosboot://user-icon 时替换内置 SVG */
   .boot-logo {
-    width: 84px; height: 84px; border-radius: 22px;
-    box-shadow: 0 10px 34px color-mix(in srgb, var(--accent, #b45309) 28%, transparent);
-    animation: boot-in .7s cubic-bezier(.22,1,.36,1) both, breath 2.6s ease-in-out 0.8s infinite;
+    display: none;
+    width: 100%; height: 100%; object-fit: cover;
+    border-radius: 21px;
   }
-  .boot-logo.error { visibility: hidden; box-shadow: none; }  /* 图标缺失: 占位隐身, 布局不塌 */
-  @keyframes boot-in { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
-  /* 呼吸光晕跟随强调色(color-mix 无法用于 keyframes 内 var 派生,
-   * 直接用两层 var: --accent 全强度 + transparent 插值) */
-  @keyframes breath { 0%,100% { box-shadow: 0 10px 34px color-mix(in srgb, var(--accent, #b45309) 28%, transparent); } 50% { box-shadow: 0 10px 48px color-mix(in srgb, var(--accent, #d97706) 45%, transparent); } }
-  /* 标题: 淡入 + 字距从松到紧收拢(精致感), 收完停稳不抖 */
-  .boot-title { font-size: 19px; font-weight: 600; color: #44403c; animation: title-in .9s cubic-bezier(.22,1,.36,1) .25s both; }
-  html.dark .boot-title { color: #e7e5e4; }
-  @keyframes title-in { from { opacity: 0; letter-spacing: .34em; transform: translateY(6px); } to { opacity: 1; letter-spacing: .06em; transform: none; } }
-  .boot-step { font-size: 12.5px; color: #a8a29e; min-height: 18px; animation: fade-up .6s ease .45s both; transition: opacity .3s; }
-  html.dark .boot-step { color: #6b6862; }
-  .boot-dots::after { content: ""; animation: dots 1.6s steps(4) infinite; }
-  @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
-  @keyframes fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-  /* 进度条: 放在动画组内(阶段文案正下方), 是构图的一部分而非贴屏底;
-   * 宽 220px 居中, 4px 圆角粗条(2.5px 太细看不清) */
+  .boot-logo.error { visibility: hidden; }
+  .boot-emblem.has-user-icon .boot-svg { display: none; }
+  .boot-emblem.has-user-icon .boot-logo { display: block; }
+
+  /* 品牌字标与声律状态区 */
+  .boot-meta {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .boot-title {
+    font-size: 20px; font-weight: 600; color: #1d1d22;
+    letter-spacing: .08em;
+    animation: title-in .85s cubic-bezier(.22, 1, .36, 1) .24s both;
+  }
+  html.dark .boot-title { color: #ececf1; }
+  @keyframes title-in {
+    from { opacity: 0; letter-spacing: .32em; transform: translateY(6px); }
+    to   { opacity: 1; letter-spacing: .08em; transform: none; }
+  }
+
+  .boot-status-row {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 18px;
+    animation: fade-up .6s ease .42s both;
+  }
+  /* 微型四柱声谱律动指示器 */
+  .boot-eq {
+    display: inline-flex; align-items: center; gap: 2.5px; height: 12px;
+  }
+  .boot-eq span {
+    width: 2px; height: 4px; border-radius: 2px;
+    background: var(--accent, #6aa6ff);
+    opacity: .85;
+    animation: eq-bar 1.15s ease-in-out infinite;
+  }
+  .boot-eq span:nth-child(1) { animation-delay: 0s; }
+  .boot-eq span:nth-child(2) { animation-delay: .18s; }
+  .boot-eq span:nth-child(3) { animation-delay: .36s; }
+  .boot-eq span:nth-child(4) { animation-delay: .12s; }
+  @keyframes eq-bar {
+    0%, 100% { height: 3.5px; opacity: .45; }
+    50%      { height: 11px;  opacity: 1; }
+  }
+
+  .boot-step {
+    font-size: 12.5px; color: #757b85;
+    letter-spacing: .01em;
+    transition: opacity .25s ease;
+  }
+  html.dark .boot-step { color: #85868f; }
+  @keyframes fade-up {
+    from { opacity: 0; transform: translateY(7px); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* 流光进度条: 3px 精密圆角槽, 无彩色溢出阴影 */
   .boot-progress {
-    width: 220px; height: 4px; border-radius: 4px;
-    background: color-mix(in srgb, var(--accent, #b45309) 16%, transparent); overflow: hidden;
-    animation: fade-up .6s ease .55s both;
+    position: relative;
+    width: 216px; height: 3px; border-radius: 999px;
+    background: color-mix(in srgb, var(--accent, #6aa6ff) 14%, rgba(128, 134, 150, .16));
+    overflow: hidden;
+    animation: fade-up .6s ease .52s both;
   }
   .boot-progress i {
+    position: relative;
     display: block; height: 100%; width: 0%;
     border-radius: inherit;
-    background: var(--accent, #b45309);
-    transition: width .4s cubic-bezier(.3,1,.4,1);
+    background: var(--accent, #6aa6ff);
+    transition: width .38s cubic-bezier(.28, 1, .38, 1);
+    overflow: hidden;
   }
+  .boot-progress i::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, .52) 50%, transparent 100%);
+    transform: translateX(-100%);
+    animation: bar-shimmer 1.8s ease-in-out infinite;
+  }
+  @keyframes bar-shimmer {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(220%); }
+  }
+
   /* 减弱动态效果: 回退极简 spinner（系统辅助功能偏好优先于用户开关） */
   @media (prefers-reduced-motion: reduce) {
-    .boot-wrap { display: none; }
-    .boot-glow, .boot-progress { display: none; }
+    .boot-wrap, .boot-progress { display: none; }
   }
 
   /* 自定义开机动画视频: 全屏 cover 静音垫底, 播完由脚本导航 */
   #boot-video {
     display: none; position: fixed; inset: 0;
     width: 100%; height: 100%; object-fit: cover;
-    z-index: 1; background: #191919;
+    z-index: 1; background: #0b0c0f;
   }
   body.custom-anim #boot-video { display: block; }
-  body.custom-anim .boot-wrap { visibility: hidden; }   /* 视频期间藏品牌动画区 */
-  /* 视频沉浸模式: 标题栏从实底条变为悬浮玻璃条叠在视频上——
-   * 视频真正全屏(inset:0), 不被 42px 不透明横条切掉头部。
-   * html.dark #titlebar(实底)声明在本文更下方且同特异性——必须以
-   * html.custom-anim 双类压过它, 否则深色主题下玻璃被 #232323 吃掉 */
-  html.custom-anim body #titlebar {
-    background: rgb(0 0 0 / .45);
-    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-    border-bottom-color: transparent;
-  }
-  html.custom-anim body #titlebar .tb-name { color: #e7e5e4; }
-  html.custom-anim body #titlebar .tb-btn { color: #d6d3d1; }
-  html.custom-anim body #titlebar .tb-btn:hover { background: rgb(255 255 255 / .12); color: #fff; }
-  html.custom-anim body #titlebar .tb-btn.tb-close:hover { background: #dc2626; color: #fff; }
-
-  /* 自绘标题栏: 与应用内同款（BRIDGE_JS 注入的 html.aulos-desktop 类）
-   * z-index 2: 必须压过 #boot-video(z-index 1)——自定义开机动画全屏播放时
-   * 标题栏被盖住会吃掉拖拽/最小化/关闭(2026-11-01 用户实测回归) */
-  #titlebar {
+  body.custom-anim .boot-wrap { visibility: hidden; }
+  /* 开机页不显示任何标题栏元素: 顶部只留一条不可见拖拽热区
+     （窗口仍可拖动 / 双击最大化, 但无图标、名称、窗口按钮） */
+  html.aulos-desktop body { padding-top: 0; box-sizing: border-box; }
+  #boot-drag {
     display: none; position: fixed; top: 0; left: 0; right: 0;
-    height: 42px; align-items: center; gap: 9px; padding-left: 14px;
-    z-index: 2;
-    background: #151519; border-bottom: 1px solid #2b2b31;
+    height: 42px; z-index: 3;
   }
-  html.aulos-desktop #titlebar { display: flex; }
-  html.aulos-desktop body { padding-top: 42px; box-sizing: border-box; }
-  /* Win11 风格圆角窗口: 与 app.css 同款。DWM 原生圆角(main.rs)生效时
-     此裁切与其重合不可见; Win10 由它兜底。最大化回方角(dataset.max 由壳推) */
+  html.aulos-desktop #boot-drag { display: block; }
   html.aulos-desktop { clip-path: inset(0 round 8px); }
   html.aulos-desktop[data-max="1"] { clip-path: inset(0 round 0); }
-  /* 浅色实底(rgb 与 app.css --bg-side/--border 浅色档同值): 与原 .tb-bg 分离 */
-  html:not(.dark) #titlebar { background: #f5f6f8; border-bottom-color: #e8e8ec; }
-  /* 与主界面一致的主题变量令牌(loading 页无 app.css, 直接内联同值):
-   * --text-2/#5f6068 浅·#a0a1ab 深, --hover/#efeff2 浅·#24242a 深,
-   * --err/#cf3a2c 浅·#f87171 深 */
-  .tb-icon { width: 17px; height: 17px; pointer-events: none; }
-  .tb-name { font-size: 12.5px; font-weight: 600; color: #5f6068; letter-spacing: .2px; flex: 1; }
-  html.dark .tb-name { color: #a0a1ab; }
-  .tb-controls { display: flex; height: 100%; }
-  .tb-btn {
-    width: 46px; border: none; background: none; color: #5f6068;
-    display: flex; align-items: center; justify-content: center; cursor: default;
-    transition: background .1s, color .1s;
-  }
-  .tb-btn:hover { background: #efeff2; color: #44403c; }
-  html.dark .tb-btn:hover { background: #24242a; color: #e7e5e4; }
-  .tb-btn.tb-close:hover { background: #cf3a2c; color: #fff; }
-  html.dark .tb-btn.tb-close:hover { background: #f87171; }
-  /* 云母模式(xc-style=fluent-mica 封面): 与主界面 :root[data-mica] 同款坐裸云母,
-   * 标题栏不叠实底——DWM 壁纸采样直接透上来。html.fluent-mica 双类压过实底 */
-  html.fluent-mica body #titlebar {
-    background: transparent;
-    -webkit-backdrop-filter: none; backdrop-filter: none;
-    border-bottom-color: rgb(0 0 0 / .08);
-  }
-  html.dark html.fluent-mica body #titlebar { border-bottom-color: rgb(255 255 255 / .1); }
 </style>
 </head>
 <body>
-  <div id="titlebar">
-    <img class="tb-icon" src="icon.png" alt="" draggable="false"
-        onerror="this.onerror=null;this.src='/api/icon?v='+Date.now()">
-    <span class="tb-name">Aulos</span>
-    <div class="tb-controls">
-      <button class="tb-btn" id="tb-min" title="最小化" data-i18n-title="loadpg.t001">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M0.5 5.2h9"/></svg>
-      </button>
-      <button class="tb-btn" id="tb-max" title="最大化" data-i18n-title="loadpg.t002">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="0.7" y="0.7" width="8.6" height="8.6" rx="1"/></svg>
-      </button>
-      <button class="tb-btn tb-close" id="tb-close" title="关闭" data-i18n-title="loadpg.t003">
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M0.7 0.7l8.6 8.6M9.3 0.7l-8.6 8.6"/></svg>
-      </button>
-    </div>
-  </div>
+  <!-- 开机页不显示标题栏元素: 仅保留一条不可见的拖拽热区, 窗口仍可移动 -->
+  <div id="boot-drag" aria-hidden="true"></div>
   <video id="boot-video" loop playsinline></video>
-  <div class="boot-glow"></div>
   <div class="boot-wrap">
-    <img class="boot-logo" src="icon-256.png" alt="" draggable="false"
-        onerror="this.classList.add('error')">
-    <div class="boot-title">Aulos</div>
-    <div class="boot-step" id="boot-step" data-step="0"></div>
+    <div class="boot-emblem" id="boot-emblem">
+      <svg class="boot-svg" viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <linearGradient id="au-bg" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#20232c"/>
+            <stop offset="54%" stop-color="#14161c"/>
+            <stop offset="100%" stop-color="#0c0d12"/>
+          </linearGradient>
+          <linearGradient id="au-rim" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+            <stop offset="50%" stop-color="#a0b0ce" stop-opacity="0.06"/>
+            <stop offset="100%" stop-color="#6094f5" stop-opacity="0.12"/>
+          </linearGradient>
+          <linearGradient id="au-pipe-l" x1="0" y1="110" x2="0" y2="396" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#fcfdff"/>
+            <stop offset="50%" stop-color="#e0e8f4"/>
+            <stop offset="100%" stop-color="#a8b6cc"/>
+          </linearGradient>
+          <linearGradient id="au-pipe-r" x1="0" y1="110" x2="0" y2="396" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#eef4fc"/>
+            <stop offset="50%" stop-color="#c6d3e6"/>
+            <stop offset="100%" stop-color="#8e9eb8"/>
+          </linearGradient>
+          <linearGradient id="au-sheen" x1="0" y1="0" x2="1" y2="0.35">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+            <stop offset="50%" stop-color="#ffffff" stop-opacity="0.52"/>
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+          </linearGradient>
+          <clipPath id="au-pipes-clip">
+            <path d="M 218.8 110 L 240.4 110 Q 252 110 249.1 121.2 L 179.7 389.3 Q 178 396 171.1 396 L 141.9 396 Q 130 396 133.3 384.5 L 210.1 116.5 Q 212 110 218.8 110 Z"/>
+            <path d="M 293.2 110 L 271.6 110 Q 260 110 262.9 121.2 L 332.3 389.3 Q 334 396 340.9 396 L 370.1 396 Q 382 396 378.7 384.5 L 301.9 116.5 Q 300 110 293.2 110 Z"/>
+          </clipPath>
+        </defs>
+
+        <!-- 冷调石墨圆角底板与微光顶沿 -->
+        <rect x="0" y="0" width="512" height="512" rx="114" fill="url(#au-bg)"/>
+        <rect x="2" y="2" width="508" height="508" rx="112" fill="none" stroke="url(#au-rim)" stroke-width="3.5"/>
+
+        <!-- 两侧双层谐波声弧(跟随 --accent 并做相位呼吸) -->
+        <path class="svg-wave inner" pathLength="100" d="M 115.9 181.0 A 158 158 0 0 0 115.9 327.0"/>
+        <path class="svg-wave inner" pathLength="100" d="M 396.1 181.0 A 158 158 0 0 1 396.1 327.0"/>
+        <path class="svg-wave outer" pathLength="100" d="M 70.1 191.8 A 196 196 0 0 0 70.1 316.2"/>
+        <path class="svg-wave outer" pathLength="100" d="M 441.9 191.8 A 196 196 0 0 1 441.9 316.2"/>
+
+        <!-- 声学横桥(构成 A 字横杠) -->
+        <g class="svg-bridge">
+          <rect x="190" y="278" width="132" height="28" rx="14" fill="var(--accent, #6aa6ff)"/>
+          <rect x="196" y="279.5" width="120" height="9" rx="4.5" fill="#ffffff" opacity="0.32"/>
+        </g>
+
+        <!-- 双管几何实体与流光勾勒轨迹 -->
+        <path class="svg-pipe-fill left" fill="url(#au-pipe-l)"
+              d="M 218.8 110 L 240.4 110 Q 252 110 249.1 121.2 L 179.7 389.3 Q 178 396 171.1 396 L 141.9 396 Q 130 396 133.3 384.5 L 210.1 116.5 Q 212 110 218.8 110 Z"/>
+        <path class="svg-pipe-fill right" fill="url(#au-pipe-r)"
+              d="M 293.2 110 L 271.6 110 Q 260 110 262.9 121.2 L 332.3 389.3 Q 334 396 340.9 396 L 370.1 396 Q 382 396 378.7 384.5 L 301.9 116.5 Q 300 110 293.2 110 Z"/>
+
+        <g clip-path="url(#au-pipes-clip)">
+          <rect class="svg-sheen" x="80" y="70" width="120" height="380" transform="skewX(-20)" fill="url(#au-sheen)"/>
+        </g>
+
+        <path class="svg-pipe-trace" pathLength="100"
+              d="M 218.8 110 L 240.4 110 Q 252 110 249.1 121.2 L 179.7 389.3 Q 178 396 171.1 396 L 141.9 396 Q 130 396 133.3 384.5 L 210.1 116.5 Q 212 110 218.8 110 Z"/>
+        <path class="svg-pipe-trace" pathLength="100"
+              d="M 293.2 110 L 271.6 110 Q 260 110 262.9 121.2 L 332.3 389.3 Q 334 396 340.9 396 L 370.1 396 Q 382 396 378.7 384.5 L 301.9 116.5 Q 300 110 293.2 110 Z"/>
+      </svg>
+      <img class="boot-logo" src="icon-256.png" alt="" draggable="false"
+          onerror="this.classList.add('error')">
+    </div>
+
+    <div class="boot-meta">
+      <div class="boot-title">Aulos</div>
+      <div class="boot-status-row">
+        <span class="boot-eq" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+        <div class="boot-step" id="boot-step" data-step="0"></div>
+      </div>
+    </div>
     <div class="boot-progress" aria-hidden="true"><i id="boot-bar"></i></div>
   </div>
+
   <div class="spin" style="display:none"></div>
   <div class="t1" style="display:none">正在启动 Aulos…</div>
   <div class="t2" style="display:none">首次启动需要初始化本地服务，通常几秒钟</div>
@@ -249,18 +422,15 @@
     // BRIDGE_JS 注入 aulos-desktop 类; 窗口控制按钮直接走命令
     if (window.__TAURI_INTERNALS__) {
       const inv = c => window.__TAURI_INTERNALS__.invoke(c).catch(() => {});
-      document.getElementById("tb-min").onclick = () => inv("minimize_main");
-      document.getElementById("tb-max").onclick = () => inv("toggle_maximize_main");
-      document.getElementById("tb-close").onclick = () => inv("close_main");
-      const tb = document.getElementById("titlebar");
-      tb.addEventListener("mousedown", e => {
-        if (e.button !== 0 || e.target.closest(".tb-btn")) return;
-        inv("start_drag_main");
-      });
-      tb.addEventListener("dblclick", e => {
-        if (e.target.closest(".tb-btn")) return;
-        inv("toggle_maximize_main");
-      });
+      /* 标题栏已移除: 仅保留不可见热区负责拖拽/双击最大化（无可见元素） */
+      const drag = document.getElementById("boot-drag");
+      if (drag) {
+        drag.addEventListener("mousedown", e => {
+          if (e.button !== 0) return;
+          inv("start_drag_main");
+        });
+        drag.addEventListener("dblclick", () => inv("toggle_maximize_main"));
+      }
     }
   </script>
 <script src="i18n/zh.js?v=20261101b" defer></script>
@@ -274,20 +444,22 @@ document.addEventListener("DOMContentLoaded", () => {
     if (lg === "en") { setI18nLang("en"); document.documentElement.lang = "en"; }
     applyI18n();
   } catch (e) { console.warn("[i18n] page:", e); }
-  /* 用户上传的应用图标: 出厂 logo 先显示(aulosboot:// 在页面极早期请求会
-   * 走真 DNS 解析失败, 实测手动后设才命中协议), DOMContentLoaded 后协议
-   * 已稳定——探测到用户图标即替换, 404 保持出厂件, 双图标位同逻辑 */
+  /* 用户上传的应用图标: 默认展示内联矢量 SVG 动画; 探测到 aulosboot://user-icon
+   * 存在时切换为用户自定义图标, 404 保持出厂矢量动画 */
   try {
-    const swap = (img, fallback) => {
-      img.onload = () => { img.onerror = null; };
-      img.onerror = function () { img.onerror = null; img.src = fallback; };
-      const probe = new Image();
-      probe.onload = () => { img.src = "http://aulosboot.localhost/user-icon"; };
-      probe.onerror = null;   // 无自定义图标: 出厂件已在位, 不动
-      probe.src = "http://aulosboot.localhost/user-icon";
+    const emblem = document.getElementById("boot-emblem");
+    const logoImg = document.querySelector(".boot-logo");
+    const userUrl = "http://aulosboot.localhost/user-icon";
+    const probe = new Image();
+    probe.onload = () => {
+      if (logoImg && emblem) {
+        logoImg.onload = () => emblem.classList.add("has-user-icon");
+        logoImg.onerror = () => emblem.classList.remove("has-user-icon");
+        logoImg.src = userUrl;
+      }
     };
-    swap(document.querySelector(".boot-logo"), "icon-256.png");
-    swap(document.querySelector(".tb-icon"), "icon.png");
+    probe.onerror = null;
+    probe.src = userUrl;
   } catch (e) {}
 });
 </script>
@@ -304,8 +476,6 @@ document.addEventListener("DOMContentLoaded", () => {
     document.body.classList.add("min-mode");
     document.querySelectorAll(".spin,.t1,.t2").forEach(el => el.style.display = "");
   }
-  // 阶段文案: 计时驱动(而非真实进度——壳侧跳转才是权威就绪信号)
-  // 词条经 i18n 字典取词, 英文模式(xc-lang)显示英文
   const rawSteps = [
     [0,   "loadpg.t004"],
     [4,   "loadpg.t005"],
@@ -314,12 +484,9 @@ document.addEventListener("DOMContentLoaded", () => {
   ];
   const LG = () => { try { return localStorage.getItem("xc-lang") || "zh"; } catch (e) { return "zh"; } };
   let LANG = null;
+  let STEPS_CACHE = null;
   const STEPS = () => {
     const lg = LG();
-    // i18n.js 的 t 是 IIFE 内部函数, 仅经 window.t 暴露——裸标识符 t 在
-    // 本页任何时机都 typeof "undefined"(未声明变量 typeof 不抛错)。
-    // 重算条件: 语言变了, 或【t 已可用但缓存还是裸 key】(defer 字典晚到,
-    // 首调兜底成 key 后需要一次重算换真文案; 2026-11-01 两次实测教训)
     const tReady = typeof window.t === "function";
     const cacheIsKey = STEPS_CACHE && STEPS_CACHE[0][1] === rawSteps[0][1];
     if (lg !== LANG || (tReady && cacheIsKey)) {
@@ -332,7 +499,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     return STEPS_CACHE;
   };
-  let STEPS_CACHE = null;
   STEPS();
   const el = document.getElementById("boot-step");
   if (minimal || !el) return;
@@ -341,30 +507,24 @@ document.addEventListener("DOMContentLoaded", () => {
     const s = (Date.now() - t0) / 1000;
     let text = STEPS()[0][1];
     for (const [sec, msg] of STEPS()) if (s >= sec) text = msg;
-    el.textContent = text;
-    const dots = document.createElement("span");
-    dots.className = "boot-dots";
-    el.appendChild(dots);
+    if (el.textContent !== text) el.textContent = text;
   };
   tick();
-  setInterval(tick, 500);
-  /* 底部进度条: 计时假前进——3s 冲到 82%, 之后极缓爬向 90% 封顶
-   * (减速曲线暗示"接近就绪"); 后端真就绪(__aulosReady)冲 100% 再跳转。
-   * 极简模式(minimal)在上面 return 掉了, 走不到这里——符合语义。
-   * 注意: __aulosReady 此处只包一层"冲 100%"; 视频脚本(更晚执行)会再
-   * 包一层播放协调——链条式包装, 各层都调用前一层, 不互相覆盖 */
+  setInterval(tick, 400);
+
+  /* 进度条: 3s 平滑推进至 82%, 随后按减速曲线逼近 90%; __aulosReady 到达时冲满 100% */
   const bar = document.getElementById("boot-bar");
   if (bar) {
     let p = 0;
-    const t0 = Date.now();
+    const tStart = Date.now();
     const tickBar = () => {
-      const s = (Date.now() - t0) / 1000;
+      const s = (Date.now() - tStart) / 1000;
       const target = s < 3 ? 82 * (s / 3) : 82 + 8 * (1 - Math.exp(-(s - 3) / 6));
       p = Math.min(target, 90);
       bar.style.width = p.toFixed(1) + "%";
     };
     tickBar();
-    setInterval(tickBar, 300);
+    setInterval(tickBar, 260);
     const prevReady = window.__aulosReady;
     window.__aulosReady = (url) => {
       bar.style.width = "100%";
@@ -375,13 +535,9 @@ document.addEventListener("DOMContentLoaded", () => {
 </script>
 <script>
 /* ---------- 自定义开机动画视频（aulosboot:// 协议, 壳侧供文件） ----------
- * 优先级: 关闭开关(?boot=min)/减弱动效 = 极简 > 自定义视频 > 内置 CSS 动画。
- * 探测 http://aulosboot.localhost/boot-anim.mp4: 200 → 全屏静音播放;
- * 404/出错 → 试 webm → 都没有则内置动画照旧。壳侧 bootstrap 完成后 eval
- * __aulosReady(appUrl): 无视频立即跳(等价旧直跳); 视频在播 → 等播完本轮再跳。
- * 20s 硬上限: 无论视频/后端状态强制进主界面, 防卡死在启动页。 */
+ * 优先级: 关闭开关(?boot=min)/减弱动效 = 极简 > 自定义视频 > 内置 SVG 动画。 */
 (function () {
-  if (document.body.classList.contains("min-mode")) return;   // 极简模式不播视频
+  if (document.body.classList.contains("min-mode")) return;
   const vid = document.getElementById("boot-video");
   if (!vid) return;
   let navigated = false;
@@ -391,31 +547,23 @@ document.addEventListener("DOMContentLoaded", () => {
     window.__aulosNavigated = true;
     location.replace(url);
   };
-  // 不覆盖进度条脚本已挂的 __aulosReady(链式包装): 保存前一层, 包完调用
   const prevReady = window.__aulosReady;
   window.__aulosReady = (appUrl) => {
-    // 无自定义动画(或已停): 立即跳; 在播: 记 pending, 本轮播完 go
     if (!vid.src || vid.paused || vid.ended) go(appUrl);
     else window.__aulosPendingUrl = appUrl;
-    // pending 分支不调 prevReady——跳转延迟到回绕点, 由 go 触发;
-    // 但进度条冲 100% 应立即发生(后端确实就绪了):
     if (window.__aulosPendingUrl) {
       const bar = document.getElementById("boot-bar");
       if (bar) bar.style.width = "100%";
     }
   };
-  setTimeout(() => go(window.__aulosPendingUrl), 20000);   // 硬上限兜底
+  setTimeout(() => go(window.__aulosPendingUrl), 20000);
   const tryLoad = (ext) => {
     vid.onerror = () => {
       if (ext === "mp4") tryLoad("webm");
-      // webm 也失败: 内置动画照旧, 跳转交给 __aulosReady 直跳分支
     };
     vid.onplaying = () => {
       document.body.classList.add("custom-anim");
-      document.documentElement.classList.add("custom-anim");   // html 双类: 玻璃规则特异性压过 html.dark #titlebar 实底
-      // loop 回绕检测: currentTime 变小 = 一轮播完。任一轮播完时若后端已就绪
-      // (pending) 即跳; 否则 loop 继续——__aulosReady 任意时刻来都记 pending,
-      // 最近的回绕点必然赶上（每轮都有 timeupdate, 监听器常驻不移除）
+      document.documentElement.classList.add("custom-anim");
       let last = -1;
       vid.addEventListener("timeupdate", () => {
         const cur = vid.currentTime;
@@ -425,8 +573,6 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     vid.src = "http://aulosboot.localhost/boot-anim." + ext;
     vid.load();
-    // 有声自动播放: 壳已注入 --autoplay-policy=no-user-gesture-required;
-    // 若被拦(脱离壳开页/策略变化), 降级 muted 播——能动好过卡在黑屏
     vid.play().catch(() => {
       vid.muted = true;
       vid.play().catch(() => {});

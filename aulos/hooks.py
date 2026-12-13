@@ -1,12 +1,65 @@
 import json
 import os
+import platform
+import shutil
 import subprocess
 from enum import Enum
+from pathlib import Path
 from typing import Optional
 
 from pydantic import BaseModel, Field
 
 from aulos.config import RuntimeConfig
+
+
+_shell_cache: Optional[tuple[list, bool]] = None
+
+
+def _resolve_shell() -> tuple[list, bool]:
+    """hook 命令的解释器 argv(每进程解析一次)。
+
+    - POSIX: `sh -lc`（对齐 Claude Code 的 POSIX 语义）。
+    - Windows: PATH 里的 sh（Git Bash/MSYS; 排除 System32 的 WSL bash
+      误配——它跑不了 C:/ 路径也没有用户的 python）→ 从 git.exe 反推
+      Git Bash（自定义安装目录/scoop, 只要 git 在 PATH 就能定位）→ 常见
+      安装位兜底 → PowerShell 回退（命令需为 PS 语法, 失败警告里会点明）。
+    返回 (argv 前缀, 是否 PowerShell)。"""
+    global _shell_cache
+    if _shell_cache is not None:
+        return _shell_cache
+    if platform.system() != "Windows":
+        _shell_cache = (["sh", "-lc"], False)
+        return _shell_cache
+    exe = shutil.which("sh")
+    if exe and not exe.lower().replace("/", "\\").endswith("system32\\bash.exe"):
+        _shell_cache = ([exe, "-lc"], False)
+        return _shell_cache
+    # 从 git.exe 反推 Git Bash: 覆盖自定义安装目录/scoop——只要 git 在
+    # PATH, 它旁边的 bin\sh.exe / usr\bin\sh.exe 就是同一家 Git Bash
+    git_exe = shutil.which("git")
+    if git_exe:
+        bases = []
+        gp = Path(git_exe).resolve().parent
+        for _ in range(2):                    # cmd\ 或 bin\ 或 mingw64\bin\ 上溯两层足够
+            bases.append(gp)
+            gp = gp.parent
+        for base in bases:
+            for rel in ("bin", "usr", "usr\\bin"):
+                cand = base / rel / "sh.exe"
+                if cand.is_file():
+                    _shell_cache = ([str(cand), "-lc"], False)
+                    return _shell_cache
+    for cand in (
+        r"C:\Program Files\Git\bin\sh.exe",
+        r"C:\Program Files\Git\usr\bin\sh.exe",
+        r"C:\Program Files (x86)\Git\bin\sh.exe",
+        str(Path.home() / "AppData" / "Local" / "Programs" / "Git" / "bin" / "sh.exe"),
+    ):
+        if Path(cand).is_file():
+            _shell_cache = ([cand, "-lc"], False)
+            return _shell_cache
+    _shell_cache = (["powershell", "-NoProfile", "-NonInteractive", "-Command"], True)
+    return _shell_cache
 
 
 class HookEvent(Enum):
@@ -153,8 +206,9 @@ class HookRunner:
             env["HOOK_TOOL_OUTPUT"] = tool_output
 
         try:
+            argv, is_ps = _resolve_shell()
             result = subprocess.run(
-                ["sh", "-lc", command],  # 用 shell 执行命令
+                [*argv, command],  # 用 shell 执行命令
                 input=payload,  # 通过 stdin 传入 JSON
                 capture_output=True,
                 text=True,

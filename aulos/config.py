@@ -57,7 +57,10 @@ class ConfigError(Exception):
 # 128k/200k——配置 contextWindow 或 env CLAUDE_CONTEXT_WINDOW 调小,
 # auto-compact 阈值随之收缩（未显式配置时 = 窗口 × COMPACT_THRESHOLD_RATIO）。
 DEFAULT_CONTEXT_WINDOW = 1_000_000
-COMPACT_THRESHOLD_RATIO = 0.75
+# (20261212 用户调整) 75% → 40%: 压缩要提前留量——阈值贴窗口设的话,
+# 高水位触发时留给"摘要生成请求"的余量太薄(还要装 max_tokens 的输出位),
+# 容易先撞 API 的 context length。40% = 1M 窗口 400k 就开始压缩。
+COMPACT_THRESHOLD_RATIO = 0.40
 
 
 # ============================================================================
@@ -435,7 +438,7 @@ class ConfigLoader:
             raise ConfigError(f"thinkingLevel: unsupported level '{raw_level}'", kind="parse")
 
         # context_window: 模型真实上下文窗口, 决定 auto-compact 阈值的
-        # 推导基数。tokenBudget 未显式配置时 = 窗口 × 0.75; 显式配置仍覆盖。
+        # 推导基数。tokenBudget 未显式配置时 = 窗口 × 0.40; 显式配置仍覆盖。
         context_window = merged.get("contextWindow", DEFAULT_CONTEXT_WINDOW)
         if not isinstance(context_window, int) or context_window <= 0:
             raise ConfigError(

@@ -249,40 +249,6 @@ def _llm_error_status(e: Exception) -> tuple:
     return (False, f"{reason}: {str(e)[:120]}")
 
 
-def _probe_active_provider() -> None:
-    """后台探测 active 供应商连通性并落状态（不抛异常、不阻塞调用方）。
-
-    只在「服务启动 + provider 配置变更」两处触发, 不做周期轮询——
-    探测 = 一次 max_tokens=16 的真实请求, 轮询就是烧 token。
-    起守护线程跑: 装载期无 running loop, asyncio.run 在线程内自建事件
-    循环调 async probe_provider（其内部再 to_thread 跑同步 SDK 调用）。"""
-    def _run():
-        try:
-            if not _provider_ready(_provider_cfg):
-                _set_llm_status(None, t("server.057"))
-                return
-            prov = _active_provider_dict()
-            from aulos.web.server_settings import probe_provider  # noqa: PLC0415
-            # 防循环导入: server_settings 顶层 import server, 只能函数内引
-            res = asyncio.run(probe_provider({
-                "protocol": _protocol_of(prov),
-                "base_url": prov.get("base_url"),
-                "api_key": prov.get("api_key") or "",
-                "model": (_provider_cfg.get("active") or {}).get("model") or "",
-            }))
-            _set_llm_status(res["ok"], res["detail"])
-        except Exception as e:   # 探测自身故障按失败落状态, 不炸调用方
-            _set_llm_status(False, f"{t('server.056')}: {str(e)[:120]}")
-    threading.Thread(target=_run, daemon=True, name="llm-status-probe").start()
-
-
-def _active_provider_dict() -> Optional[dict]:
-    """active 指向的供应商条目（探测所需的协议/地址/key/model 字段）。"""
-    active = _provider_cfg.get("active") or {}
-    return next((p for p in _provider_cfg.get("providers", [])
-                 if p.get("id") == active.get("provider")), None)
-
-
 def _session_provider_dict(web_session) -> Optional[dict]:
     """会话实际生效的供应商条目: 会话级覆盖优先, 无覆盖回落全局 active。
     与 _resolve_client 的回落逻辑同口径——usage 聚合语义(cache_in_input)
@@ -343,24 +309,21 @@ def _apply_provider_config(cfg: dict) -> None:
     # subagent worker 跟随同一份供应商配置: 每次 spawn 时实时读 api_client
     # 的连接信息（apply 在运行期可反复发生, 工厂闭包引用而非快照）
     set_api_config_provider(_subagent_api_config)
-    # 连接指示器: provider 配置变更即后台重探。只在有 running loop 时触发
-    # （= 运行期的设置保存）: 模块装载期与测试直调无 loop, 跳过——启动后的
-    # 首次探测由 startup 钩子补, 测试不因导入 server 而打真网。
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        _probe_active_provider()
     # 全局 active 变更的可见性: "跟随全局"的会话（runtime._model=None,
     # 通常是还没有模型记录的存量会话）从这一刻起实际请求的就是新全局
     # 模型——不发广播, 前端还显示旧回显值, 就是"显示 A 调用 B"
     # （20261030 实测: 草稿态切 4.7 → 切到老会话续聊, 实际用的 4.7）。
     # 只通知跟随态的会话: 有显式模型记录/固化值的会话不受全局影响。
+    # 20261210 加固: 已开过对话（runtime 已组装）的跟随态会话完全不动——
+    # 不翻模型也不改显示。它显示的旧值就是它正在执行的值, 一致; 全局切换
+    # 后若发 model_changed 会把显示改成新全局, 而执行端 runtime._model
+    # 仍是旧值, 又退回「显示 A 调用 B」。跟随态历史会话的下一次轮次入口
+    # （user 分支）有 _pin_session_model 兜底固化, 那时才跟着全局走一次。
     active = cfg.get("active") or {}
     if active.get("provider") and active.get("model"):
         for ws in list(_sessions.values()):
-            if ws.model_provider is None and ws.model_id is None:
+            if (ws.model_provider is None and ws.model_id is None
+                    and ws.runtime is None):
                 ws.broadcast({
                     "type": "model_changed",
                     "session_id": ws.session_id,
@@ -524,15 +487,6 @@ def _reconcile_orphan_agents() -> None:
 app.router.add_event_handler("startup", _reconcile_orphan_agents)
 
 
-def _startup_probe_llm() -> None:
-    """启动即后台探测一次 active 供应商: 重启后指示器尽快真实。
-    TestClient 不进 lifespan, 测试不会打真网。"""
-    _probe_active_provider()
-
-
-app.router.add_event_handler("startup", _startup_probe_llm)
-
-
 def _subagent_event_sink(session_id: Optional[str]):
     """agent_tools 的 spawn 路径经此捕获当前会话的事件 sink（Web 端）。
 
@@ -675,18 +629,21 @@ class EmittingToolRegistry(ToolRegistry):
     def execute(self, name: str, tool_input_json: str,
                 tool_use_id: Optional[str] = None) -> str:
         emit = dispatch.current()
+        t0 = time.monotonic()
         try:
             result = self._inner.execute(
                 name, tool_input_json, workdir=dispatch.current_workdir())
         except Exception as e:
             if emit:
                 emit({"type": "tool_result", "id": tool_use_id, "name": name,
-                      "input": tool_input_json, "output": str(e), "is_error": True})
+                      "input": tool_input_json, "output": str(e), "is_error": True,
+                      "duration_ms": int((time.monotonic() - t0) * 1000)})
             raise
         if emit:
             payload = {"type": "tool_result", "id": tool_use_id, "name": name,
                        "input": tool_input_json, "output": str(result),
-                       "is_error": False}
+                       "is_error": False,
+                       "duration_ms": int((time.monotonic() - t0) * 1000)}
             meta = result_meta(result)   # ToolOutput._meta（write_file 的 diff 等）
             if meta:
                 payload["result_meta"] = meta
@@ -1025,15 +982,19 @@ def _pin_session_model(web_session: WebSession) -> None:
     全局 active 的改动（草稿态下拉 / 设置页）只应影响之后新建的会话; 此前
     无记录的会话持续"跟随全局", 改一次全局会把所有存量会话的模型一起掀翻
     （显示与执行同时变）。在首轮 runtime 组装前调用, 组装取的就是固化值。
-    已有显式记录的会话不动; 全局未配置或指向无效供应商/模型时不落垃圾
-    记录, 维持跟随语义。"""
+    已有显式记录的会话不动; 全局未配置时不落垃圾记录, 维持跟随语义。
+
+    20261210 修复: 原实现要求 active 模型在该供应商 models 列表里枚举过,
+    否则静默 return——自定义 OpenAI 兼容端点常常不枚举模型, 这些会话永远
+    固化不了, 之后任何一次全局切换都会把正在对话的它连模型带显示一起掀翻
+    （"另一会话的模型干扰本会话"）。改为: 供应商存在且启用即固化, 模型
+    不在列表也照记——列表只是展示辅助, 不是有效性判据。"""
     if web_session.model_id is not None:
         return
     active = _provider_cfg.get("active") or {}
     prov = next((p for p in _provider_cfg.get("providers", [])
                  if p.get("id") == active.get("provider") and p.get("enabled")), None)
-    if prov is None or not any(m.get("id") == active.get("model")
-                               for m in (prov.get("models") or [])):
+    if prov is None or not active.get("model"):
         return
     web_session.model_provider = str(active["provider"])
     web_session.model_id = str(active["model"])
@@ -1062,8 +1023,7 @@ def _backfill_session_models() -> int:
     active = _provider_cfg.get("active") or {}
     prov = next((p for p in _provider_cfg.get("providers", [])
                  if p.get("id") == active.get("provider") and p.get("enabled")), None)
-    if prov is None or not any(m.get("id") == active.get("model")
-                               for m in (prov.get("models") or [])):
+    if prov is None or not active.get("model"):
         return 0   # 全局无效: 维持跟随语义, 不落垃圾记录
     n = 0
     for sid in store.list_sessions():
@@ -2209,11 +2169,13 @@ async def api_create_session(payload: Optional[dict] = Body(None)):
     # 自己的记录, 一直在"跟随全局"。创建瞬间把当前全局 active 钉进去,
     # 之后全局切换只影响更新的会话。active 未配置/供应商无效时不落垃圾
     # 记录, 维持跟随语义（同 _pin_session_model 的守卫）。
+    # 20261210: 去掉「模型必须在 models 列表枚举过」的校验（同
+    # _pin_session_model）——自定义 OpenAI 兼容端点常不枚举模型, 校验
+    # 会让这类会话固化失败, 永远跟随全局, 被任何全局切换掀翻。
     active = _provider_cfg.get("active") or {}
     prov = next((p for p in _provider_cfg.get("providers", [])
                  if p.get("id") == active.get("provider") and p.get("enabled")), None)
-    if prov is not None and any(m.get("id") == active.get("model")
-                                for m in (prov.get("models") or [])):
+    if prov is not None and active.get("model"):
         store.set_model(sid, str(active["provider"]), str(active["model"]))
     _pending_sessions.add(sid)
     return {"id": sid, "workdir": workdir}
@@ -2393,6 +2355,124 @@ async def api_list_dirs(path: str = ""):
     return {"path": str(target), "dirs": dirs}
 
 
+_FILE_PREVIEW_MAX_BYTES = 512 * 1024
+_FILE_SEARCH_SKIP_DIRS = frozenset({
+    ".git", ".venv", "venv", "node_modules", "target", "build",
+    "dist", ".worktrees", "__pycache__", ".mypy_cache", ".pytest_cache",
+})
+
+
+def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]:
+    """解析前端点击的文件路径（支持 file:///、绝对路径、相对路径及工作区内裸文件名查找）。
+
+    20261210 权限收敛: 只允许读取当前会话 workdir 树内的文件。workdir
+    未设置/无效 → 一律 400 拒绝（不再退化到 Path.cwd() 搜全仓库——那会
+    让任何会话读到 aulos 安装目录源码）。workdir 树外的绝对路径同样拒绝。
+    前端在渲染阶段已做同口径校验（树外的文件名不渲染成链接）, 这里是
+    服务端兜底。"""
+    from urllib.parse import unquote
+
+    p = unquote((raw_path or "").strip())
+    if "#" in p:
+        p = p.split("#", 1)[0]
+    if p.lower().startswith("file:///"):
+        p = p[8:]
+        # POSIX 路径 file:///etc/hosts 保留前导斜杠; Windows file:///D:/... 去掉前导斜杠
+        if not (len(p) >= 2 and p[1] == ":"):
+            p = "/" + p
+    elif p.lower().startswith("file://"):
+        p = p[7:]
+
+    if not p:
+        raise HTTPException(status_code=400, detail="empty file path")
+    if not workdir.strip() or not Path(workdir).is_dir():
+        # 会话没有可用 workdir: 无法界定可读范围, 直接拒绝（不退化到 cwd）
+        raise HTTPException(status_code=400, detail="session has no workdir")
+
+    base = Path(workdir).resolve()
+    cand = Path(p)
+    if cand.is_absolute():
+        target = cand.resolve()
+    else:
+        target = (base / cand).resolve()
+    # 树内校验: resolve 后必须是 base 的后代（或 base 本身的文件）。
+    # is_relative_to 需 Python 3.9+; 项目基线 3.11, 直接用。
+    if not (target == base or target.is_relative_to(base)):
+        raise HTTPException(status_code=403, detail="file outside session workdir")
+    if target.is_file():
+        return target, base
+
+    # 树内但不存在 → 裸文件名（如 app.css）或短后缀路径做有界浅搜（最多 4 层）
+    want_name = cand.name.lower()
+    want_parts = [x.lower() for x in cand.parts]
+    matches: list[Path] = []
+    stack: list[tuple[Path, int]] = [(base, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        try:
+            entries = list(cur.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            name_low = entry.name.lower()
+            if entry.is_dir():
+                if depth < 4 and name_low not in _FILE_SEARCH_SKIP_DIRS and not name_low.startswith("."):
+                    stack.append((entry, depth + 1))
+            elif entry.is_file() and name_low == want_name:
+                if len(want_parts) == 1:
+                    matches.append(entry)
+                else:
+                    tail = [x.lower() for x in entry.parts[-len(want_parts):]]
+                    if tail == want_parts:
+                        matches.append(entry)
+        if len(matches) >= 8:
+            break
+    if matches:
+        matches.sort(key=lambda m: (len(m.parts), str(m).lower()))
+        return matches[0].resolve(), base
+
+    raise HTTPException(status_code=404, detail=f"file not found: {p}")
+
+
+def _read_preview_file(path: str = "", workdir: str = "") -> dict:
+    """同步读取并校验预览文件内容（供 /api/file 线程池执行及单测直调）。"""
+    target, base = _resolve_preview_file(path, workdir)
+    try:
+        size = target.stat().st_size
+        with target.open("rb") as f:
+            raw = f.read(_FILE_PREVIEW_MAX_BYTES + 1)
+    except OSError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    truncated = len(raw) > _FILE_PREVIEW_MAX_BYTES
+    if truncated:
+        raw = raw[:_FILE_PREVIEW_MAX_BYTES]
+    if b"\x00" in raw[:4096]:
+        raise HTTPException(status_code=415, detail="binary file preview is not supported")
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        rel_path = target.relative_to(base).as_posix()
+    except ValueError:
+        rel_path = target.as_posix()
+    ext = target.suffix.lstrip(".").lower()
+    return {
+        "path": target.as_posix(),
+        "rel_path": rel_path,
+        "name": target.name,
+        "ext": ext,
+        "size": size,
+        "total_lines": text.count("\n") + (1 if text else 0),
+        "truncated": truncated,
+        "content": text,
+    }
+
+
+@app.get("/api/file")
+async def api_read_file(path: str = "", workdir: str = ""):
+    """只读文件预览接口（供聊天区点击文件名后在右侧分栏预览源码/文档）。"""
+    import anyio
+    return await anyio.to_thread.run_sync(_read_preview_file, path, workdir)
+
+
 @app.get("/api/sessions/search")
 async def api_search_sessions(q: str = ""):
     """会话全文搜索: 扫消息正文, 返回 {会话id: [摘录...]}。
@@ -2530,7 +2610,7 @@ from aulos.web.server_settings import (  # noqa: E402,F401  re-export
     _save_setting, _save_permission_mode,
     api_get_providers, api_get_utility_provider, api_save_utility_provider,
     api_get_worker_provider, api_save_worker_provider,
-    api_save_providers, api_test_provider, api_open_config,
+    api_save_providers, api_open_config,
 )
 from aulos.web.server_policy import (  # noqa: E402,F401  re-export
     _apply_allowlist_to_runtimes, _workspace_roots_for,
@@ -2676,6 +2756,13 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
                 except Exception as e:
                     emit_error(t("server.027", {"p0": e}))
                     continue
+                # runtime 已存在且本会话仍是跟随态（历史固化被跳过的会话）:
+                # 组装后全局可能变过多次, runtime._model 停在组装那一刻——
+                # 对齐到当前固化值, 否则显示 A（固化回显）执行 B（旧组装值）
+                if (web_session.runtime is not None
+                        and web_session.model_id is not None
+                        and web_session.runtime.model != web_session.model_id):
+                    web_session.runtime.set_model(web_session.model_id)
                 _start_turn(web_session, text, web_session.broadcast,
                             attachments=attachments)
 

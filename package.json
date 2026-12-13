@@ -1,13 +1,13 @@
 {
   "name": "aulos",
-  "version": "5.6.0",
+  "version": "5.6.1",
   "description": "[DEPRECATED] Electron 壳已弃用, 桌面端由 Tauri 壳承担 (src-tauri/)。保留仅供参照, 不再随版本发布",
   "main": "electron/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win",
-    "test:web": "node --test tests/web/*.test.js"
+    "test:web": "node --test --test-force-exit tests/web/*.test.js"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.4",

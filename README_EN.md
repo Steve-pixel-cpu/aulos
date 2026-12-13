@@ -109,8 +109,7 @@ provider's prompt cache hits as often as possible — saving money and time.
 
 - Built-in tools: `bash`/`powershell` (run commands), `read_file`/
   `write_file`/`edit_file` (file access), `grep`/`glob` (search),
-  background tasks, `todo` (task checklist), `web_search`/`web_fetch`
-  (web search & page fetching); plus a Playwright browser tool group that
+  background tasks, `todo` (task checklist); plus a Playwright browser tool group that
   drives a real headless browser — click, type, and verify web flows
 - MCP client: MCP is the standard protocol for plugging external tools into
   AI agents. `stdio` (local subprocess), `http` and `sse` transports are

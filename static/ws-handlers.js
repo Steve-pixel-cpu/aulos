@@ -185,7 +185,7 @@ function onTextDelta(msg, sid) {
   closeDanglingThinking(run, sid);   // 悬空思考行: 正文即收口实证
   dropOptimisticThinking(run);   // 正文先到: 撤掉还没被 thinking_start 接管的乐观胶囊
   if (!run.curBubble) {
-    run.curBubble = addAssistantBubble("", "", colOf(sid));
+    run.curBubble = addAssistantBubble("", "", liveBodyOf(run, sid));   // 活组: 中间解说实时收进组内
     run.curBubble._raw = "";
   }
   run.curBubble._raw += msg.text;
@@ -232,6 +232,7 @@ function toolMeta(name) {
     const labels = {
       bash: t("ws_handlers.002"), powershell: t("ws_handlers.003"),
       read_file: t("ws_handlers.004"), write_file: t("ws_handlers.005"),
+      edit_file: t("ws_handlers.122"),
       present_plan: t("ws_handlers.006"), todo: t("ws_handlers.007"),
       grep: t("ws_handlers.008"), glob: t("ws_handlers.009"),
       agent_tool: t("ws_handlers.010"), agent_status: t("ws_handlers.011"),
@@ -277,7 +278,7 @@ function onThinkingStart(msg, sid) {
   div.className = "think-row thinking";
   div.innerHTML = '<span class="t-ico">' + ICON_MIND + '</span>' +
     t("ws_handlers.019");
-  colOf(sid).appendChild(div);
+  liveBodyOf(run, sid).appendChild(div);   // 活折叠组开启: 收进组内(全程折叠)
   if (active) syncThinkingIndicator();   // 思考行之后才归位转圈: 顺序反了转圈会压在思考行上面
   run.curThinking = { el: div, t0: Date.now() };
   run.lastThinkRow = div;   // 本轮思考行引用: 打断时「已停止」挂在这里
@@ -387,7 +388,8 @@ function beginOptimisticThinking(run, sid, col) {
   div.className = "think-row thinking";
   div.innerHTML = '<span class="t-ico">' + ICON_MIND + '</span>' +
     t("ws_handlers.023");
-  col.appendChild(div);
+  beginTurnLiveGroup(run, sid, col);   // 活折叠组: 发送瞬间即建, 秒表开跑
+  liveBodyOf(run, sid).appendChild(div);   // 胶囊收进组内
   run.curThinking = { el: div, t0: Date.now(), optimistic: true };
   run.lastThinkRow = div;   // 打断「已停止」与轮次收口兜底都走 lastThinkRow, 复用既有逻辑
   if (sid === state.sessionId) scrollToBottom();
@@ -409,10 +411,113 @@ function dropOptimisticThinking(run) {
  * （liveToolCards/toolResultIndex 仍指向行元素本身）。 */
 
 function fmtToolDur(ms) {
-  if (ms < 1000) return (ms / 1000).toFixed(1) + "s";
+  const s = Math.round(ms / 1000);   // 整秒, 不出 0.x s 小数(20261212 用户反馈)
+  if (s < 60) return s + "s";
+  return Math.floor(s / 60) + "m" + (s % 60) + "s";
+}
+
+/* 实时计时的秒表格式(20261212): 整秒显示, 不出 0.1s/1.0s 小数——
+ * 用户反馈不要 1.0s 这种; <1s 显示 0s, 之后每秒跳动。 */
+function fmtElapsed(ms) {
   const s = Math.round(ms / 1000);
   if (s < 60) return s + "s";
-  return Math.floor(s / 60) + "m" + String(s % 60).padStart(2, "0") + "s";
+  return Math.floor(s / 60) + "m" + (s % 60) + "s";
+}
+
+/* 探索组的轮首锚: 从 el 向前回溯找本轮 user 气泡（中间隔着计划卡/
+ * 审批行/未折叠 note 也能找到）。碰到上一轮的 .explore-group 即停——
+ * 防止轮次边界异常时把上一轮的起点错当本轮。找不到返回 null。 */
+function turnStartUserEl(el) {
+  let p = el && el.previousElementSibling;
+  while (p && !p.classList.contains("explore-group")) {
+    if (p.classList.contains("msg") && p.classList.contains("user")) return p;
+    p = p.previousElementSibling;
+  }
+  return null;
+}
+
+/* 探索组「Worked for」的整轮墙钟毫秒(20261212): 起点=本轮 user 气泡
+ * 落盘 ts, 终点=本轮最后一条助手气泡落盘 ts。思考/模型流式没有计时器,
+ * 但相邻消息的落盘时间戳一直都在存——差值即墙钟, 老会话回放同样能算。
+ * 实时收口时助手气泡还没有 _ts → 用当下当终点。fallbackMs 为工具累计,
+ * 时钟粒度/同秒落盘可能让墙钟小于它, 取 max 兜底倒挂。 */
+function turnWallMs(startEl, endEl, fallbackMs) {
+  const startTs = Date.parse((startEl && startEl._ts) || "") || 0;
+  const endTs = Date.parse((endEl && endEl._ts) || "") || 0;
+  let wall = 0;
+  if (startTs > 0 && endTs > startTs) wall = endTs - startTs;
+  else if (startTs > 0) wall = Date.now() - startTs;   // 实时收口: 无终点 ts
+  return wall > fallbackMs ? wall : (fallbackMs || 0);
+}
+
+/* ---------- 活折叠组(20261212 用户需求): 轮次一开始就出现 ----------
+ * 发送/接力瞬间创建折叠组: 头部 spinner + 「工作了 Xs」逐秒跳动,
+ * 思考行/工具组/中间解说全程实时收进组内且保持折叠(至始至终折叠,
+ * 只有用户手动展开才看得到过程); 轮次收口定格时长、最终答复移出组外;
+ * 组内无过程内容的纯聊天轮次撤组恢复平铺。 */
+function beginTurnLiveGroup(run, sid, col) {
+  if (run._liveGroup) finalizeLiveExploreGroups(run, col);   // 上一轮残留(如提前定格路径): 先落定再开新组
+  const host = col || colOf(sid);
+  const wrap = document.createElement("div");
+  wrap.className = "explore-group collapsed live";
+  wrap._t0 = Date.now();
+  const isEn = document.documentElement.dataset.lang === "en";
+  const head = document.createElement("button");
+  head.type = "button";
+  head.className = "eg-head";
+  head.innerHTML = '<span class="eg-worked">' +
+    /* 加载图标(20261212 用户指定): 8 道光芒太阳标, currentColor 跟随
+     * 文字色不用强调色; 线性旋转(圆点大小渐变, 转起来像流星追赶) */
+    '<svg class="eg-spin" width="12" height="12" viewBox="0 0 1024 1024" fill="currentColor"><path d="M802.133 288c10.667-12.8 10.667-29.867 0-42.667s-29.866-10.666-42.666 0c-10.667 10.667-10.667 29.867 0 40.534C770.133 300.8 789.333 300.8 802.133 288z m89.6 206.933c-23.466 0-42.666 19.2-42.666 42.667s19.2 40.533 42.666 40.533 42.667-19.2 42.667-40.533c0-25.6-19.2-42.667-42.667-42.667z m-145.066 268.8c-21.334 21.334-19.2 55.467 2.133 74.667s55.467 19.2 74.667-2.133 19.2-55.467-2.134-74.667C800 740.267 768 742.4 746.667 763.733zM512 851.2c-36.267 0-66.133 29.867-66.133 66.133s29.866 64 66.133 64 66.133-29.866 66.133-66.133-29.866-64-66.133-64zM187.733 750.933c-29.866 29.867-29.866 78.934 0 108.8s78.934 29.867 108.8 0c29.867-29.866 29.867-78.933 0-108.8-29.866-32-76.8-32-108.8 0zM221.867 537.6c0-49.067-40.534-89.6-89.6-89.6-49.067 0-89.6 40.533-89.6 89.6s40.533 89.6 89.6 89.6c49.066-2.133 89.6-40.533 89.6-89.6 0-2.133 0-2.133 0 0z m-51.2-341.333c-38.4 38.4-38.4 102.4 0 140.8s102.4 38.4 142.933 0c38.4-38.4 38.4-102.4 0-142.934-38.4-38.4-102.4-38.4-142.933 2.134zM512 42.667c-61.867 0-113.067 51.2-113.067 113.066S450.133 268.8 512 268.8s113.067-51.2 113.067-113.067S573.867 42.667 512 42.667z"/></svg>' +
+    (isEn ? "Worked for " : "工作了 ") +
+    '<span class="eg-worked-txt">0s</span>' +
+    '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>';
+  head.onclick = () => {
+    const open = wrap.classList.toggle("collapsed");
+    head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
+  };
+  wrap.appendChild(head);
+  const body = document.createElement("div");
+  body.className = "eg-body";
+  wrap.appendChild(body);
+  host.appendChild(wrap);
+  wrap._timer = setInterval(() => {   // 整秒跳动; 收口/撤组时清
+    const lbl = wrap.querySelector(".eg-worked-txt");
+    if (lbl) lbl.textContent = fmtElapsed(Date.now() - wrap._t0);
+  }, 1000);
+  run._liveGroup = wrap;
+  scrollToBottom();
+  return wrap;
+}
+
+/* 活组收纳目标: run 有活折叠组时工作内容进组内 .eg-body, 否则平铺进列。
+ * 组不在该列(会话切换竞态)时回落到列, 防内容串组。 */
+function liveBodyOf(run, sid) {
+  const col = colOf(sid);
+  const g = run && run._liveGroup;
+  return (g && g.isConnected && col.contains(g)) ? g.querySelector(".eg-body") : col;
+}
+
+/* 轮次收口定格: 停表、摘 spinner、写终值时长; 组内最后一条正文气泡是对外
+ * 结论——移到组外正常展示; 移出后组内无任何过程内容(纯聊天轮次)则撤组。
+ * 幂等: run._liveGroup 取出即清, 重复调用 no-op。 */
+function finalizeLiveExploreGroups(run, col) {
+  const wrap = run && run._liveGroup;
+  run._liveGroup = null;
+  if (!wrap || !wrap.isConnected) return;
+  if (wrap._timer) { clearInterval(wrap._timer); wrap._timer = null; }
+  const body = wrap.querySelector(".eg-body");
+  const bubbles = body ? body.querySelectorAll(".msg.assistant") : [];
+  if (bubbles.length && wrap.parentNode) {
+    wrap.parentNode.insertBefore(bubbles[bubbles.length - 1], wrap.nextSibling);
+  }
+  const left = body && body.querySelector(".tool-group, .think-row, .think-live-wrap, .msg.assistant");
+  if (!left) { wrap.remove(); return; }   // 纯聊天: 没有可折叠的过程
+  const lbl = wrap.querySelector(".eg-worked-txt");
+  if (lbl) lbl.textContent = fmtElapsed(Math.max(Date.now() - (wrap._t0 || Date.now()), 0));
+  wrap.classList.remove("live");
+  const sp = wrap.querySelector(".eg-spin");
+  if (sp) sp.remove();
 }
 
 function updateToolGroupHeader(group) {
@@ -496,7 +601,8 @@ function groupForNewToolRow(col) {
   return g;
 }
 
-/* 轮次收口/历史回放后调用: 全部结束的分组回到默认折叠态（运行中的分组不动） */
+/* 轮次收口/历史回放后调用: 全部结束的分组回到默认折叠态（运行中的分组不动），
+ * 并将本轮最终答复之前的不重要探索过程（工具组/思考行/中间过渡说明）收敛为一行 Antigravity 风格摘要 */
 function collapseFinishedToolGroups(col) {
   if (!col) return;
   col.querySelectorAll(".tool-group").forEach(g => {
@@ -504,6 +610,188 @@ function collapseFinishedToolGroups(col) {
     if (g.querySelector('.tool-row[data-state="run"]')) return;
     g.classList.add("collapsed");
   });
+  foldTurnExplorations(col);
+}
+
+/* Antigravity 风格探索过程折叠:
+ * 对主消息列(.msg-col)内每个已结束轮次, 把最终结论气泡(.msg.assistant)之前的
+ * 连续探索过程(工具分组 .tool-group / 思考行 .think-row / 过渡性助手说明 .msg.assistant)
+ * 折叠为单行「已探索 N 步 · 耗时 ›」, 点开可回看完整轨迹;
+ * 计划卡(.plan-card)、错误提示(.note.err)与运行中的分组始终保留在外不隐藏。 */
+function foldTurnExplorations(col) {
+  if (!col || !col.classList || !col.classList.contains("msg-col")) return;
+  const children = Array.from(col.children);
+  if (!children.length) return;
+
+  // 按 .msg.user 切分轮次段
+  const segments = [];
+  let cur = [];
+  for (const el of children) {
+    if (el.classList.contains("msg") && el.classList.contains("user")) {
+      if (cur.length) segments.push(cur);
+      cur = [];
+    } else {
+      cur.push(el);
+    }
+  }
+  if (cur.length) segments.push(cur);
+
+  const isEn = document.documentElement.dataset.lang === "en";
+  for (const seg of segments) {
+    if (seg.some(el => el.querySelector && el.querySelector('.tool-row[data-state="run"]'))) continue;
+    // 找本轮最后一个助手正文气泡作为对外结论
+    let finalIdx = -1;
+    for (let i = seg.length - 1; i >= 0; i--) {
+      const el = seg[i];
+      if (el.classList.contains("msg") && el.classList.contains("assistant")) {
+        finalIdx = i;
+        break;
+      }
+    }
+    if (finalIdx <= 0) continue;
+
+    // 收集最终答复之前的探索节点(跳过已折叠组/计划卡/错误横幅/忙碌转圈)
+    const foldable = [];
+    for (let i = 0; i < finalIdx; i++) {
+      const el = seg[i];
+      if (el.id === "thinking" || el.classList.contains("explore-group")) continue;
+      if (el.classList.contains("plan-card") || el.classList.contains("perm-row")) continue;
+      if (el.classList.contains("note") && el.classList.contains("err")) continue;
+      if (
+        el.classList.contains("tool-group") ||
+        el.classList.contains("think-row") ||
+        el.classList.contains("think-live-wrap") ||
+        (el.classList.contains("msg") && el.classList.contains("assistant"))
+      ) {
+        foldable.push(el);
+      }
+    }
+    if (!foldable.length) continue;
+
+    const toolGroups = foldable.filter(el => el.classList.contains("tool-group"));
+    const midMsgs = foldable.filter(el => el.classList.contains("msg") && el.classList.contains("assistant"));
+    // 只有含工具调用或存在多步探索节点时才整体折叠(单次简短思考保持轻巧展示)
+    if (toolGroups.length === 0 && midMsgs.length === 0 && foldable.length < 2) continue;
+
+    let toolCount = 0;
+    let totalMs = 0;
+    const stats = { read: 0, edit: 0, run: 0, agent: 0, other: 0 };
+    for (const tg of toolGroups) {
+      tg.querySelectorAll(".tool-row").forEach(row => {
+        toolCount++;
+        const tn = (row.dataset.tool || "").toLowerCase();
+        if (tn === "agent_tool" || row.classList.contains("sa-card")) stats.agent++;
+        else if (/^(read_file|list_dir|glob|grep|search|find|browser_snapshot|browser_console)/.test(tn)) stats.read++;
+        else if (/^(edit_file|write_file|delete_file|create_file|patch)/.test(tn)) stats.edit++;
+        else if (/^(bash|powershell|run_command|shell|terminal)/.test(tn)) stats.run++;
+        else stats.other++;
+      });
+      if (typeof tg._ms === "number" && tg._ms > 0) totalMs += tg._ms;
+    }
+
+    const label = formatExploreSummary(stats, toolCount, foldable.length, totalMs, isEn);
+
+    // 整轮墙钟(20261212): 轮首(user 气泡落盘 ts)→轮尾(最后一条助手气泡
+    // 落盘 ts)。工具累计只算 ≥100ms 的合格行, 思考/流式等待不计——
+    // 体感的"工作时间"是墙钟, 用它且两者取大者展示。
+    const wallMs = turnWallMs(turnStartUserEl(foldable[0]), seg[finalIdx], totalMs);
+
+    const wrap = document.createElement("div");
+    wrap.className = "explore-group collapsed";
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "eg-head";
+    // 第一层头部: 「Worked for X ▾」; 整轮墙钟优先于工具累计
+    // (用户反馈: 思考 3 秒但工具只 0.4s 的轮次也要有这一行)
+    const hasDur = wallMs >= 1000;
+    head.innerHTML =
+      '<span class="eg-worked">' +
+      (hasDur ? (isEn ? "Worked for " : "工作了 ") : "") +
+      '<span class="eg-worked-txt"></span>' +
+      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>';
+    head.querySelector(".eg-worked-txt").textContent =
+      hasDur ? fmtToolDur(wallMs) : "";
+    head.onclick = () => {
+      const open = wrap.classList.toggle("collapsed");
+      head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
+    };
+
+    // 两层折叠(参考图): body 内第一行是摘要行(.eg-sub 灰底条, 可独立折叠),
+    // 其后 .eg-trace 装完整轨迹——只在摘要行展开时显示
+    const body = document.createElement("div");
+    body.className = "eg-body";
+    const sub = document.createElement("button");
+    sub.type = "button";
+    sub.className = "eg-sub collapsed";
+    sub.innerHTML =
+      '<span class="eg-label"></span>' +
+      '<svg class="eg-sub-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    sub.querySelector(".eg-label").textContent = label;
+    sub.onclick = () => {
+      const open = sub.classList.toggle("collapsed");
+      sub.querySelector(".eg-sub-chev").style.transform = open ? "" : "rotate(180deg)";
+      trace.hidden = open;
+    };
+    const trace = document.createElement("div");
+    trace.className = "eg-trace";
+    trace.hidden = true;   // 二层默认收起: 一层展开只见摘要条, 再点才见轨迹
+    body.append(sub, trace);
+    wrap.append(head, body);
+
+    const anchor = foldable[0];
+    col.insertBefore(wrap, anchor);
+    for (const el of foldable) trace.appendChild(el);
+
+    // 最终结论气泡保留完整头像展示
+    seg[finalIdx].classList.remove("cont");
+  }
+  // 兜底(20261212): 折叠完成后若组头部缺耗时行但整轮墙钟/组内累计耗时
+  // 达标, 现场补建——防「轮次收口早于最后一个工具行 _ms 累加」之类的
+  // 时序尾巴(用户反馈: 对话结束时间没自动出来, 要刷新才出现)。
+  col.querySelectorAll(".explore-group").forEach(exp => {
+    const tgMs = [...exp.querySelectorAll(".tool-group")]
+      .reduce((a, g) => a + (typeof g._ms === "number" && g._ms > 0 ? g._ms : 0), 0);
+    // 墙钟与主路径同口径: 轮首 user 气泡 ts → 组后第一条助手气泡 ts
+    let nxt = exp.nextElementSibling;
+    while (nxt && !(nxt.classList.contains("msg") && nxt.classList.contains("assistant"))) nxt = nxt.nextElementSibling;
+    const wallMs = turnWallMs(turnStartUserEl(exp), nxt, tgMs);
+    if (wallMs < 1000) return;
+    const isEn = document.documentElement.dataset.lang === "en";
+    const txt = exp.querySelector(".eg-worked-txt");
+    if (txt) { txt.textContent = fmtToolDur(wallMs); return; }
+    const head = exp.querySelector(".eg-head");
+    if (!head) return;
+    const span = document.createElement("span");
+    span.className = "eg-worked";
+    span.innerHTML = (isEn ? "Worked for " : "工作了 ") +
+      '<span class="eg-worked-txt"></span>' +
+      '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    span.querySelector(".eg-worked-txt").textContent = fmtToolDur(wallMs);
+    head.prepend(span);
+  });
+}
+
+/* 按本轮实际执行的工具组合生成自然简洁的折叠摘要文案(不用生硬的"并"或"&") */
+function formatExploreSummary(stats, toolCount, nodeCount, totalMs, isEn) {
+  // 参考形态(Claude 风格): 灰色摘要行, 动作短语小写顿号连接, 无「步数/耗时」
+  const parts = [];
+  if (isEn) {
+    if (stats.agent) parts.push(`delegated ${stats.agent} agent${stats.agent > 1 ? "s" : ""}`);
+    if (stats.read) parts.push(stats.read === 1 ? "explored a file" : `explored ${stats.read} files`);
+    if (stats.edit) parts.push(stats.edit === 1 ? "edited a file" : `edited ${stats.edit} files`);
+    if (stats.run) parts.push(stats.run === 1 ? "ran a command" : `ran commands`);
+    if (stats.other) parts.push("ran tools");
+    // 句首大写(用户反馈)
+    let s = parts.length ? parts.join(", ") : "explored context";
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+  if (stats.agent) parts.push(`调度了子代理`);
+  if (stats.read) parts.push(stats.read === 1 ? "查阅了 1 个文件" : `查阅了 ${stats.read} 个文件`);
+  if (stats.edit) parts.push(stats.edit === 1 ? "修改了 1 个文件" : `修改了 ${stats.edit} 个文件`);
+  if (stats.run) parts.push(`执行了命令`);
+  if (stats.other) parts.push(`执行了操作`);
+  if (parts.length) return parts.join("、");
+  return "梳理了上下文";
 }
 
 function describeInput(raw, name) {  // 卡片标题一行摘要: JSON 先取 command/path 等关键字段，失败展示原文
@@ -553,7 +841,14 @@ function addToolCard({ id, name, input, result }, col) {
   row.dataset.input = input || "";
   row._t0 = Date.now();   // 结果在 setToolState 里折算耗时小字
   // 落进工具分组（连续调用折叠为一组）, 不再逐条平铺在消息列
-  groupForNewToolRow(col || msgCol()).querySelector(".tg-body").appendChild(row);
+  // 活折叠组开启: 工具组建在组内 .eg-body（至始至终折叠）
+  let target = col || msgCol();
+  const sid2 = (target.id || "").startsWith("msg-col-") ? target.id.slice(8) : null;
+  const lr = sid2 && typeof runOf === "function" ? runOf(sid2) : null;
+  if (lr && lr._liveGroup && lr._liveGroup.isConnected && target.contains(lr._liveGroup)) {
+    target = lr._liveGroup.querySelector(".eg-body");
+  }
+  groupForNewToolRow(target).querySelector(".tg-body").appendChild(row);
   if (result) {
     completeToolCard(row, result);
   } else {
@@ -564,50 +859,46 @@ function addToolCard({ id, name, input, result }, col) {
   return row;
 }
 
-/* ---------- diff 展示: write_file 结果卡的统一 diff 面板 ----------
+/* ---------- diff 展示: write_file/edit_file 的变更信息融进工具行 ----------
  * 服务端在 tool_result 事件/历史回放里带 result_meta.diff（unified diff）。
- * 面板插在工具行下方, 默认折叠, 点头部展开/收起; ± 行绿/红着色。 */
+ * 20261210 三次收敛: 变更信息直接融进工具行自身——文件名替换描述、
+ * 增删统计放行尾, 不再有第二行条目; 点行开右栏 diff 视图。 */
 function renderDiffPanel(row, diffText, meta) {
-  if (!diffText || row.querySelector(".td-wrap")) return;
+  if (!diffText || row.dataset.diffDone) return;
+  row.dataset.diffDone = "1";
   const lines = diffText.split(String.fromCharCode(10));
-  // 统计增删行数（跳过 ---/+++/@@ 头）
-  let add = 0, del = 0;
+  // 统计增删行数 + 提取文件路径。
+  // 20261211 修复: '--- a/...' 文件头行以 '-' 开头, 上一轮重构删掉了它的
+  // 分支导致恒被计入 del(每卡 +1)——用户看到的 +1 -2 即 1 真删 + 1 头行。
+  // 现在显式分类: 文件头/@@/'\ No newline' 全部跳过。
+  let add = 0, del = 0, newPath = "";
   for (const l of lines) {
-    if (l.startsWith("+") && !l.startsWith("+++")) add++;
-    else if (l.startsWith("-") && !l.startsWith("---")) del++;
+    if (l.startsWith("+++") && l.includes("/")) { newPath = l.replace(/^\+\+\+\s*/, ""); continue; }
+    if (l.startsWith("---")) continue;              // 旧文件头(路径已在 +++ 头)
+    if (l.startsWith("@@") || l.startsWith("\\")) continue;   // hunk 定位/无尾换行标记
+    if (l.startsWith("+")) add++;
+    else if (l.startsWith("-")) del++;
   }
-  const wrap = document.createElement("div");
-  wrap.className = "td-wrap";
-  const head = document.createElement("button");
-  head.type = "button";
-  head.className = "td-head";
-  head.innerHTML =
-    '<span class="td-caret">▸</span>' +
-    '<span class="td-sum">' + (meta && meta.created ? t("ws_handlers.029") : t("ws_handlers.030")) + '</span>' +
-    '<span class="td-add">+' + add + '</span><span class="td-del">-' + del + '</span>';
-  const body = document.createElement("div");
-  body.className = "td-body";
-  body.hidden = true;
-  const table = document.createElement("div");
-  table.className = "td-table";
-  for (const l of lines) {
-    const ln = document.createElement("div");
-    let cls = "ctx";
-    if (l.startsWith("+") && !l.startsWith("+++")) cls = "add";
-    else if (l.startsWith("-") && !l.startsWith("---")) cls = "del";
-    else if (l.startsWith("@@")) cls = "hunk";
-    ln.className = "td-line " + cls;
-    ln.textContent = l.length ? l : " ";
-    table.appendChild(ln);
+  // 展示名: 去 git 风格 b/ 前缀, 只留文件名(完整路径进 title 悬停可见)
+  const dispPath = newPath.replace(/^[ab]\//, "");
+  const fName = dispPath.split(/[\\/]/).pop() || "";
+  if (fName) {
+    row.querySelector(".tdesc").textContent = fName;
+    row.title = dispPath + " — 点击在右侧查看变更";
   }
-  body.appendChild(table);
-  head.onclick = () => {
-    body.hidden = !body.hidden;
-    head.querySelector(".td-caret").textContent = body.hidden ? "▸" : "▾";
+  // 行尾: 增删统计(绿/红)插在耗时与状态之间; 状态字保留
+  const tail = row.querySelector(".t-dur");
+  if (tail) {
+    const stat = document.createElement("span");
+    stat.className = "tdiff-stat";
+    stat.innerHTML = '<b class="ta">+' + add + '</b><b class="td">-' + del + '</b>';
+    tail.insertAdjacentElement("beforebegin", stat);
+  }
+  row.classList.add("has-diff");
+  row.onclick = () => {
+    // 整行唯一动作: 右侧栏打开完整 diff 视图
+    if (window.openDiffPanel) window.openDiffPanel(diffText, meta);
   };
-  wrap.appendChild(head);
-  wrap.appendChild(body);
-  row.insertAdjacentElement("afterend", wrap);   // 面板独立于工具行, 不挤一行式布局
 }
 
 function setToolState(row, kind) {
@@ -616,11 +907,13 @@ function setToolState(row, kind) {
   st.className = "tstate " + kind;
   st.textContent = { run: t("ws_handlers.031"), ok: t("ws_handlers.032"), err: t("ws_handlers.033"),
                      denied: t("ws_handlers.034"), stopped: t("ws_handlers.035") }[kind] || kind;
-  // 耗时小字: 结果闭合那一刻起算。过短（<100ms，历史回放/同 tick 闭合）不显示,
-  // 避免整列 "0.0s" 噪音; 悬空收口的行没有 _t0 也不显示
+  // 耗时小字: 优先服务端带回的 duration_ms(回放行也有真实耗时, 20261212),
+  // 其次客户端 _t0 折算; 过短(<100ms)不显示避免 "0.0s" 噪音
   const dur = row.querySelector(".t-dur");
-  if (row._t0 && kind !== "run") {
-    const ms = Date.now() - row._t0;
+  const ms = typeof row._ms === "number" && row._ms > 0
+    ? row._ms
+    : (row._t0 ? Date.now() - row._t0 : 0);
+  if (ms > 0 && kind !== "run") {
     if (ms >= 100) dur.textContent = fmtToolDur(ms);
     // 分组总耗时: 同一把尺子, 闭合行累加到所属分组(头部摘要用)
     const grp = row.closest(".tool-group");
@@ -642,7 +935,20 @@ function setToolState(row, kind) {
   }
 }
 
-function completeToolCard(row, { is_error, denied, result_meta, output }) {
+function completeToolCard(row, { is_error, denied, result_meta, output, duration_ms }) {
+  // 服务端带回的执行耗时(20261212): 存行上供分组头/探索组摘要累计。
+  // 两个来源: 实时 tool_result 事件的顶层 duration_ms(EmittingToolRegistry
+  // 镜像就放顶层), 历史回放的 result_meta.duration_ms(app.js 回放透传到顶层)。
+  // 此前只读 result_meta——实时行恒取不到, 且 _t0 被无条件清零,
+  // 客户端折算兜底也被杀掉 → 「Worked for X」永远不出现(20261212 用户实测)。
+  const dur = (typeof duration_ms === "number" && duration_ms > 0)
+    ? duration_ms
+    : (result_meta && typeof result_meta.duration_ms === "number"
+        ? result_meta.duration_ms : 0);
+  if (dur > 0) {
+    row._ms = dur;
+    row._t0 = 0;   // 有服务端耗时后不再走客户端折算分支
+  }
   // present_plan 特判, 按卡的形态分流:
   //   .plan-card（历史回放计划卡）: 只更新状态徽标（拒绝=已拒, 其余=已批）,
   //     不追加输出面板/不降级——全文重看靠卡片点击（renderHistoryPlanCard）。
@@ -1112,7 +1418,7 @@ function openSaPanel(agentId, cardRef) {
   _saOpenCard = card;
   const pane = $("pane");
   pane.classList.add("sa-open");
-  pane.classList.remove("plan-open");   // 侧栏互斥: 打开子代理面板则收起计划面板
+  pane.classList.remove("plan-open", "file-open");   // 侧栏互斥: 打开子代理面板则收起计划/文件面板
   saPlaceCol(card, true);
   card.classList.add("sa-open-in-panel");
   // 历史会话的流内容已由 replaySubagentStreams 重建(_saStream 存在),
@@ -1408,6 +1714,7 @@ function settleBackgroundTurnEnd(run, sid) {
   // 思考行/乐观胶囊兜底收口（客户端计时）, 与前台 endTurnUiReset 一致;
   // 只清指针的话, 行会永远卡在"思考中…"动画态
   if (run.curThinking) onThinkingEnd({}, sid);
+  finalizeLiveExploreGroups(run, colOf(sid));   // 活折叠组定格(后台会话同口径)
   renderSessionList();   // 收口即重绘: 后台会话跑完, 侧栏"运行中"转圈立刻停
 }
 
@@ -1671,6 +1978,16 @@ function onPermissionRequest(msg, sid) {
       grp.classList.remove("collapsed");   // 等审批的分组必须可见
       grp._userOpen = true;                // 且不随运行中收起
     }
+    // 活折叠组(外层)也要展开: 审批卡在组内的工具组里, 只展开内层
+    // 用户还是看不到(20261212 用户反馈「需要审批时自动展开」)。
+    // 同样标 _userOpen, 轮次收口/运行中收起不把它折回去。
+    const live = anchor.closest(".explore-group");
+    if (live && live.classList.contains("collapsed")) {
+      live.classList.remove("collapsed");
+      live._userOpen = true;
+      const chev = live.querySelector(".eg-head .eg-chev");
+      if (chev) chev.style.transform = "rotate(180deg)";
+    }
     anchor.insertAdjacentElement("afterend", row);
   } else {
     colOf(sid2).appendChild(row);
@@ -1708,6 +2025,7 @@ function showPlanInPanel(reqId, sid, planText) {
   actions.appendChild(buildPermChoices(reqId, sid, t("ws_handlers.072"), t("ws_handlers.073")));
   const s = state.sessions.find(x => x.id === sid);
   $("plan-title").textContent = t("ws_handlers.074") + (s ? " · " + displayTitle(s) : "");
+  pane.classList.remove("file-open");
   pane.classList.add("plan-open");
 }
 
@@ -1770,6 +2088,7 @@ function openPlanInPanel(planText, titleSuffix) {
   delete $("plan-actions").dataset.reqId;
   delete $("plan-actions").dataset.reqSession;
   $("plan-title").textContent = t("ws_handlers.074") + (titleSuffix ? " · " + titleSuffix : "");
+  pane.classList.remove("file-open");
   pane.classList.add("plan-open");
 }
 
@@ -1849,6 +2168,7 @@ async function showPlanHistory() {
   delete $("plan-actions").dataset.reqId;
   delete $("plan-actions").dataset.reqSession;
   $("plan-title").textContent = t("ws_handlers.074") + " · " + t("index.t021b");
+  $("pane").classList.remove("file-open");
   $("pane").classList.add("plan-open");
 }
 
@@ -2054,8 +2374,9 @@ function endTurnUiReset() {
     settlePendingPermsOnTurnEnd(run, state.sessionId);
     // 轮次结束还有工具行停在"运行中"（被打断/异常, 结果永远来不了）: 收口
     sweepPendingToolCards(run);
-    collapseFinishedToolGroups(colOf(state.sessionId));   // 已结束的分组随轮次收口回到默认折叠
     if (run.curThinking) onThinkingEnd({}, state.sessionId);   // 思考行兜底收口（客户端计时）
+    finalizeLiveExploreGroups(run, colOf(state.sessionId));   // 活折叠组定格: 停表摘 spinner, 纯聊天轮撤组
+    collapseFinishedToolGroups(colOf(state.sessionId));   // 已结束的分组与探索过程随轮次收口回到默认折叠
   }
   syncThinkingIndicator();
   setBusyUi(false);
@@ -2237,9 +2558,10 @@ function renderCtxCard() {
   const btn = document.getElementById("btn-ctx");
   if (!card || !btn) return;
   const empty = document.getElementById("ctx-empty");
-  if (!ctxStats.in || !ctxStats.window) {   // 无数据: 按钮常驻(空环), 卡片显占位文案
+  if (!ctxStats.in || !ctxStats.window) {   // 无数据: 按钮隐藏(未对话的新会话), 卡片显占位文案
     card.classList.remove("open");
     btn.setAttribute("aria-expanded", "false");
+    btn.hidden = true;                      // 修复: 空读数不显示环形按钮
     if (empty) empty.hidden = false;
     card.querySelectorAll(".ctx-row, .ctx-bar").forEach(el => { el.style.display = "none"; });
     return;
@@ -2330,6 +2652,31 @@ function markStoppedTag(run, sid) {
   const cur = run.stoppedTagEl;
   if (cur && cur.isConnected && run.stopTagged) return;   // 本轮已定格: 去重
   const row = run.lastThinkRow;
+  // (20261212 用户反馈) 纯思考轮被打断(没有工具卡/正文, 只有思考行):
+  // 不留「思考 X 秒 + 已停止」的空壳——整组撤掉, 历史回放里这种轮本就
+  // 不落盘, 实时 DOM 也不该留痕。有工具/正文的打断仍保留标签。
+  // 组的定位不能只靠 run._liveGroup: 思考先结束、打断后到时, 收口已把
+  // 活组定格并清掉引用(胶囊留在组内、组头定格「Worked for Xs」),
+  // 此时要从 lastThinkRow 就近找回组(用户实测复现)。
+  const live = (row && row.isConnected && row.closest(".explore-group")) ||
+    (run._liveGroup && run._liveGroup.isConnected ? run._liveGroup : null);
+  const body = live ? live.querySelector(".eg-body") : null;
+  const hasWork = !!(body && body.querySelector(".tool-group, .tool-row, .msg.assistant"));
+  if (!hasWork) {
+    dropOptimisticThinking(run);
+    if (run.curThinking) {
+      dropThinkingLive(run.curThinking);
+      run.curThinking.el.remove();
+      run.curThinking = null;
+    }
+    if (live) live.remove();   // 定格胶囊也在组内, 整组撤即全清
+    run.lastThinkRow = null;
+    // (20261212 用户反馈) 「Stopped」小字也去掉: 纯思考轮被打断什么都不留,
+    // 用户气泡本身就是「我问了但取消了」的自然痕迹。
+    run.stoppedTagEl = null;
+    run.stopTagged = true;   // 仍标已处理: 防后续收口重复走清理
+    return;
+  }
   let el;
   if (row && row.isConnected) {
     el = document.createElement("span");
@@ -2378,6 +2725,13 @@ function onTurnDone(msg) {
   }
   // 刷新侧栏标题/消息数，标题可能被自动命名更新
   (async () => { await loadSessions(); refreshDocTitle(); })();
+  // (20261212) 切语言时正忙被标脏的会话: 轮次收口后补刷历史, 让「工作
+  // 了」/工具卡等标签跟上新语言。仅空闲前台会话; 失败静默(下轮再脏再刷)。
+  if (run && run._langDirty && !run.busy && !run.queued &&
+      state.sessionId && run === state.runs[state.sessionId]) {
+    run._langDirty = false;
+    loadSessionHistory(state.sessionId).catch(() => { run._langDirty = true; });
+  }
 }
 
 /* 预算横幅: 带真实累计输出（与触发预算的计数同口径, 修复前显示的是
@@ -2448,7 +2802,41 @@ function onError(msg) {
 function addNoteBubble(kind, text) {
   const div = document.createElement("div");
   div.className = "note " + kind;
-  div.textContent = (kind === "err" ? "✗ " : kind === "warn" ? "⚠ " : "") + text;
+  if (kind === "err") {
+    // 错误卡: 标题行(✗ + 结构化摘要) + 详情折叠原文, 整段 JSON/URL 不再平铺刷屏
+    div.classList.add("err-card");
+    const headEl = document.createElement("div");
+    headEl.className = "err-head";
+    const body = document.createElement("pre");
+    body.className = "err-body";
+    const raw = String(text);
+    // 结构化提取: 状态码/错误码红色强调 + message 摘要次级灰; 无结构则整行截断
+    const code = raw.match(/Error code:\s*(\d+)/);
+    const errCode = raw.match(/'code':\s*'([\w-]+)'/);
+    const errMsg = raw.match(/'message':\s*'([^']{4,160})/);
+    headEl.textContent = "";
+    if (code || errCode) {
+      const badge = document.createElement("b");
+      badge.textContent = [code && code[1], errCode && errCode[1]].filter(Boolean).join(" · ");
+      headEl.append(badge);
+      if (errMsg) headEl.append(" — " + errMsg[1].slice(0, 110) + "…");
+    } else {
+      headEl.textContent = raw.slice(0, 100) + (raw.length > 100 ? "…" : "");
+    }
+    body.textContent = raw;
+    body.hidden = true;
+    const toggle = document.createElement("button");
+    toggle.className = "err-toggle";
+    toggle.type = "button";
+    toggle.textContent = "详情";
+    toggle.addEventListener("click", () => {
+      body.hidden = !body.hidden;
+      toggle.textContent = body.hidden ? "详情" : "收起";
+    });
+    div.append(headEl, toggle, body);
+  } else {
+    div.textContent = (kind === "warn" ? "⚠ " : "") + text;
+  }
   msgCol().appendChild(div);
   scrollToBottom();
   return div;
@@ -2578,8 +2966,31 @@ function syncThinkingIndicator() {
     el.innerHTML = t("ws_handlers.115");
   }
   const run = curRun();
-  const show = !!(run && run.busy);
+  // 活折叠组开启: spinner+秒表已在组头上, 独立转圈行不再显示(避免双转圈)
+  const show = !!(run && run.busy && !run._liveGroup);
   el.style.display = show ? "flex" : "none";
+  // 实时计时(20261212 用户反馈): 「工作中…」文案去掉, 换成 spinner +
+  // 逐秒跳动的「工作了 Xs」——发送即出现, 轮次收口隐藏(定格时长由
+  // collapseFinishedToolGroups 的墙钟负责)。起点记在 run 上而非节点上:
+  // #thinking 全局只有一个, 会话 A 计到一半切到也在忙的 B, 要按 B 的
+  // 轮次起点算, 不能继承 A 的秒表。
+  const lbl = el.querySelector(".t");
+  const tick = () => {   // 整秒粒度: 跳动感知, 小数位噪音不留
+    const r = curRun();
+    if (r && r._turnT0 && lbl) lbl.textContent = t("ws_handlers.900") + fmtElapsed(Date.now() - r._turnT0);
+  };
+  if (show && !run._turnT0) {
+    run._turnT0 = Date.now();
+    tick();
+    if (el._timer) clearInterval(el._timer);   // 理论不达(隐藏已清), 双保险防双 interval
+    el._timer = setInterval(tick, 1000);
+  } else if (show) {
+    tick();   // 事件驱动兜底刷新(权限等待等静默段由 interval 覆盖)
+  } else if (run && (el._timer || run._turnT0)) {   // run 可能已随会话清空: 守卫
+    if (el._timer) clearInterval(el._timer);
+    el._timer = null;
+    run._turnT0 = null;   // 下一轮次从 0 重新计
+  }
   if (state.sessionId) {
     // 锤子敲击与转圈同周期: 轮次运行期间, 本列最后一个工具分组持续敲击;
     // 组与组之间、工具与工具的间隙不再经历 run 状态翻转带来的"停-重启"
@@ -2776,18 +3187,12 @@ function autoGrow(el) {
 $("input").addEventListener("input", () => autoGrow($("input")));
 
 /* ============================================================
- * 侧栏交互: 分组/项目切换 + 搜索 + 快捷键
+ * 侧栏交互: 归档 + 搜索 + 快捷键
+ * （分组/项目切换器已移除: 分组视图弃用, 侧栏恒为项目列表;
+ *   归档入口为侧栏菜单项 btn-archive, 与 New task/Search 同款样式）
  * ============================================================ */
-function setSideTab(tab) {
-  state.sideTab = tab;
-  $("tab-project").classList.toggle("on", tab === "project");
-  $("tab-group").classList.toggle("on", tab === "group");
-  renderSessionList();
-}
-$("tab-project").onclick = () => setSideTab("project");
-$("tab-group").onclick = () => setSideTab("group");
-/* 归档视图开关: 归档态再点即退出（与 X/Esc 等效） */
-$("tab-archive").onclick = () => setArchiveView(!state.archiveView);
+/* 归档视图开关: 归档态再点即退出（与 Esc 等效） */
+$("btn-archive").onclick = () => setArchiveView(!state.archiveView);
 
 function openSearch() {
   $("search-box").classList.add("open");

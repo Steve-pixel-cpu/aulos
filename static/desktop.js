@@ -19,6 +19,7 @@
 const SIDE_W = { min: 200, max: 480, reserve: 420, key: "xc-side-w", prop: "--side-w" };
 const PLAN_W = { min: 300, max: 720, reserve: 420, key: "xc-plan-w", prop: "--plan-w" };
 const SA_W = { min: 300, max: 720, reserve: 420, key: "xc-sa-w", prop: "--sa-w" };
+const FILE_W = { min: 320, max: 820, reserve: 420, key: "xc-file-w", prop: "--file-w" };
 
 function applyColWidth(pref, px) {
   const clamped = Math.max(pref.min,
@@ -64,9 +65,11 @@ function attachColResize(handle, panel, pref, dir) {
 restoreColWidth(SIDE_W);
 restoreColWidth(PLAN_W);
 restoreColWidth(SA_W);
+restoreColWidth(FILE_W);
 attachColResize($("side-resize"), $("sidebar"), SIDE_W, +1);
 attachColResize($("plan-resize"), $("plan-panel"), PLAN_W, -1);
 attachColResize($("sa-resize"), $("sa-panel"), SA_W, -1);
+attachColResize($("file-resize"), $("file-panel"), FILE_W, -1);
 
 /* ============================================================
  * 自动更新（仅桌面壳, 经 window.aulosDesktopUpdater 桥调 Rust 命令）:
@@ -570,7 +573,7 @@ if (DESKTOP) {
 initAboutSection();
 // 设置页首次进入关于节时同步一次状态（poller 之外的静态场景）
 document.addEventListener("click", e => {
-  const item = e.target.closest?.("#side-settings .nav-item[data-section='about']");
+  const item = e.target.closest?.("#settings-modal .nav-item[data-section='about']");
   if (!item) return;
   if (isUpdateReady()) syncAboutStatus(t("desktop.053"));
   else if (UPD.info?.hasUpdate) syncAboutStatus(t("desktop.054", { p0: UPD.info.version }));

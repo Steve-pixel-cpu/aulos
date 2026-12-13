@@ -41,10 +41,11 @@ DEFAULT_MAX_ITERATIONS = 128
 # auto-compact 触发阈值: 必须明显低于模型真实上下文窗口——一次请求还要
 # 装 max_tokens=32768 的输出位, 阈值若贴着窗口设, 永远轮不到它触发,
 # 只会等 API 报 context length 而整轮炸掉。
-# 750_000 = GLM-5.3 官方 1M 窗口的 ~75%。口径是"最近一次 API 调用的
-# input+缓存读写"（见 _context_over_compact_threshold）, 不是本轮累加。
+# 400_000 = GLM-5.3 官方 1M 窗口的 40%(COMPACT_THRESHOLD_RATIO, 20261212
+# 用户从 75% 下调: 高水位触发留给摘要生成的余量太薄)。口径是"最近一次 API
+# 调用的 input+缓存读写"（见 _context_over_compact_threshold）, 不是本轮累加。
 # 第三方中转若砍窗口, 用配置 contextWindow / tokenBudget 调小。
-DEFAULT_AUTO_COMPACT_THRESHOLD = 750_000
+DEFAULT_AUTO_COMPACT_THRESHOLD = 400_000
 # 单轮输出预算（output_tokens 含思考）。思考型模型一次"汇总证据"级的
 # 大思考就能烧掉 1/4 预算（GLM 系强制思考, high 档上限 16k/次）, 预算太紧
 # 会把轮次稳定掐死在"证据齐了"和"动手改"之间——排查死循环的一环。
@@ -294,12 +295,8 @@ MICROCOMPACT_MIN_CHARS = 1_000      # 太短的结果不值得清（省不了几
 MICROCOMPACT_PLACEHOLDER = "[Old tool result content cleared]"
 # 可清除白名单: 高产出、可复现（重跑命令/重读文件即可拿回）。todo/plan/
 # agent 等低产出或不可复现的结果不动。
-# web_search/web_fetch 严格说重跑不保证一致（网络快照漂移）, 不满足
-# "可复现"前提——但清除前会尽力落盘（_microcompact_view）, 至少可找回,
-# 故保留在名单内。
 MICROCOMPACT_COMPACTABLE_TOOLS = frozenset({
     "read_file", "grep", "glob", "bash", "powershell",
-    "web_search", "web_fetch",
 })
 
 # --- 压缩后文件重注入（借鉴 Claude Code post-compact restore）---
@@ -1190,6 +1187,7 @@ class ConversationRuntime:
             # 真的全读成功——失败/部分读不能误刷新去重档案的时效。
             self._forget_fingerprint(tool_block.input)
         is_tool_error = False
+        _t0 = time.monotonic()   # 工具执行耗时: 随 result_meta 落盘供回放展示
         try:
             output = self._tool_executor.execute(
                 tool_name=tool_block.name,
@@ -1261,7 +1259,11 @@ class ConversationRuntime:
             tool_block, output, failed=is_tool_error or post_res.denied)
 
         # result_meta 随消息落盘, Web 端历史回放可重建富展示（diff 等）。
-        # 内部 Message/持久化层认识它, API 序列化 (_convert_message) 忽略之。
+        # duration_ms 同理: 工具执行真实耗时, 回放行的耗时小字与探索组头部
+        # 「Worked for X」都靠它（20261212 此前回放无耗时只能落兜底文案）。
+        # 内部 Message/持久化层认识它们, API 序列化 (_convert_message) 忽略之。
+        meta = dict(meta or {})
+        meta.setdefault("duration_ms", int((time.monotonic() - _t0) * 1000))
         return Message.tool_result(
             id = tool_block.id,
             name = tool_block.name,

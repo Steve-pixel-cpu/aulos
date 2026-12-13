@@ -1,6 +1,6 @@
 [project]
 name = "aulos"
-version = "5.6.0"
+version = "5.6.1"
 requires-python = ">=3.14"
 dependencies = [
     "anthropic>=1.5.0",
@@ -10,8 +10,6 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "tzdata>=2026.4",
-    "trafilatura>=2.0",
-    "websearch-py>=0.1.0",
     "playwright>=1.49",
     "mcp>=2",
     "pyyaml>=6.0",

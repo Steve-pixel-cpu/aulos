@@ -36,7 +36,7 @@ def test_explore_whitelist_stays_readonly():
     """扩容只到只读三件套: bash/写工具绝不进 explore/plan——
     这是 plan 模式放行委派的安全前提（下组测试依赖它）。"""
     forbidden = {"bash", "powershell", "write_file", "edit_file",
-                 "agent_tool", "web_fetch"}
+                 "agent_tool"}
     assert not (TOOL_WHITELIST["explore"] & forbidden)
     assert not (TOOL_WHITELIST["plan"] & forbidden)
 

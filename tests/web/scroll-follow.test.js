@@ -17,6 +17,19 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { makeDom } = require("./helpers");
 
+/* 秒表收口: busy 会话的 syncThinkingIndicator 会起 1s interval,
+ * 必须用 jsdom 自己的 clearInterval 清 (Node 的不认识 jsdom timer)。 */
+test.afterEach(() => {
+  const w = (globalThis.__lastWin || {});
+  const el = w.document && w.document.getElementById("thinking");
+  if (el && el._timer && w.clearInterval) { w.clearInterval(el._timer); el._timer = null; }
+  (w.__runs || []).forEach(r => { r._turnT0 = null; });
+  const doc = w.document;
+  doc && doc.querySelectorAll && doc.querySelectorAll(".explore-group.live").forEach(g => {
+    if (g._timer && w.clearInterval) { w.clearInterval(g._timer); g._timer = null; }
+  });
+});
+
 const STATIC = path.join(__dirname, "..", "..", "static");
 const FILES = ["i18n/zh.js", "i18n/en.js", "i18n/i18n.js", "ui-dialogs.js", "notify.js", "app.js", "settings-extras.js",
   "desktop.js", "bubbles.js", "msg-extras.js", "ws-handlers.js",

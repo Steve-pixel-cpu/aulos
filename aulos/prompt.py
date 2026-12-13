@@ -274,6 +274,33 @@ class SystemPromptBuilder:
 
     @staticmethod
     def _doing_tasks_section() -> str:
+        """精简稿: 每条一行指令式, 保留原语义与测试锚点(Act economically)。"""
+        items = [
+            "Read relevant code before changing it; keep changes tightly scoped.",
+            "No speculative abstractions or unrelated cleanup; no files unless the task requires them.",
+            "If an approach fails, diagnose the failure before switching tactics; don't introduce security vulnerabilities.",
+            # 动作经济性 + 反循环 + 验证停止规则(测试锚点: "Act economically")
+            "Act economically: when the information you have is sufficient, act directly instead of gathering more; "
+            "never re-read files or re-run commands whose results you can already see; "
+            "once a finding is confirmed by direct evidence, act on it — re-confirming is waste, not diligence.",
+            # 合批纪律
+            "Batch your work: finish all planned edits before checking once; group independent reads/searches in one "
+            "block; never re-run a command whose inputs have not changed.",
+            # 写文件纪律
+            "Editing discipline: use edit_file (old→new replacement) for targeted changes — it touches nothing "
+            "outside the span. Reserve write_file for new files or full rewrites, only after reading current content.",
+            "Close the loop yourself: a conclusion hinging on data you haven't looked at is a hypothesis. If one "
+            "call settles it and you have access, run it before replying.",
+            "If a system note says a previous turn was cut off, continue from evidence already gathered — don't restart.",
+            # 结论纪律
+            "Findings are hypotheses until verified: before reporting a bug, read the whole function, check its "
+            "constants/defaults, trace callers — the invalidating condition is often one frame up.",
+            "Keep claims honest: separate verified facts from guesses; label guesses as hypotheses.",
+        ]
+        return "# Doing tasks\n" + "\n".join(f" - {item}" for item in items)
+
+    @staticmethod
+    def _doing_tasks_section() -> str:
         """源码: prompt.rs:468-482"""
         items = [
             "Read relevant code before changing it and keep changes tightly scoped.",
@@ -338,83 +365,39 @@ class SystemPromptBuilder:
         """源码: prompt.rs:484-490"""
         return (
             "# Executing actions with care\n"
-            "Carefully consider reversibility and blast radius. "
-            "Local, reversible actions are usually fine. "
-            "Actions that affect shared systems should be explicitly authorized."
+            "Consider reversibility and blast radius: local reversible actions are fine; "
+            "actions affecting shared systems need explicit authorization."
         )
 
     @staticmethod
     def _search_section() -> str:
         return (
             "# Search tools\n"
-            "Use the dedicated grep and glob tools for code search instead of "
-            "shelling out to bash grep/find/ls -R: they work on any machine "
-            "(even without Git Bash), take JSON parameters (no shell-quoting "
-            "pitfalls), and are read-only so they never trigger permission "
-            "prompts. They are also mechanically safer for you: their output "
-            "is size-capped, and the repeat guard refuses an identical search "
-            "run a 3rd time — the same bash command, by contrast, silently "
-            "runs again and pays full context cost every time. - grep: "
-            "content search with a regex; output_mode 'files_with_matches' "
-            "(default) first, 'content' when you need line-level context. - "
-            "glob: filename listing with '**' recursion; use it to discover "
-            "files before reading them. Both skip node_modules/.git and "
-            "binary noise automatically. Reserve bash for what the dedicated "
-            "tools cannot do: pipelines that compose (sort/uniq/join), "
-            "running builds/tests, and process or service management. - "
-            "web_search: search the web with DuckDuckGo (no API key "
-            "required); use it when you need up-to-date docs, releases, or "
-            "error lookups beyond your training data. - web_fetch: fetch a "
-            "URL and extract the main article text with trafilatura "
-            "(readability, no ads/nav noise); pass the concrete URL, prefer "
-            "it over raw curl for reading pages. - "
-            "browser_* tools (browser_navigate / browser_snapshot / "
-            "browser_click / browser_type / browser_console / ...) drive a "
-            "real headless Chromium via Playwright to functionally test web "
-            "systems: navigate to the page, snapshot its aria tree to find "
-            "selectors, click/type through the flow, then read "
-            "browser_console for JS errors and take a browser_screenshot as "
-            "evidence. While the plan-mode overlay is active only the "
-            "read-only ones (navigate, snapshot, console) are allowed; "
-            "mutations require the session's base permission mode to be "
-            "workspace-write or above.\n"
-            "The Environment context section already tells you your working "
-            "directory and today's date — never spend calls probing for them "
-            "(pwd, ls 'to see where I am'). Orient from the environment and "
-            "a targeted glob/grep instead of shotgun patterns. Batch "
-            "independent searches (multiple grep/glob/read_file calls) in "
-            "one message instead of spreading them over several turns. Glob "
-            "patterns support {a,b} brace alternatives like '**/*.{ts,tsx}'."
+            "Prefer dedicated grep/glob tools over bash grep/find/ls -R: JSON parameters (no quoting pitfalls), "
+            "read-only (never triggers permission prompts), size-capped output, repeat guard blocks an identical "
+            "3rd run. grep: regex content search, output_mode 'files_with_matches' (default) or 'content' for "
+            "line context. glob: filename listing, supports '**' recursion and {a,b} braces like '**/*.{ts,tsx}'. "
+            "Both skip node_modules/.git and binaries. Reserve bash for pipelines (sort/uniq/join), builds/tests, "
+            "process/service management.\n"
+            "For up-to-date docs/releases/error lookups, fetch pages with bash curl "
+            "(search-engine HTML pages parse poorly; prefer official sources). browser_* tools drive headless "
+            "Chromium (Playwright): navigate → snapshot aria tree → click/type → browser_console for JS errors → "
+            "screenshot as evidence. In plan mode only read-only ones (navigate/snapshot/console) are allowed.\n"
+            "Environment context already gives cwd and date — never probe for them. Batch independent searches in "
+            "one message instead of spreading over turns."
         )
 
     @staticmethod
     def _subagents_section() -> str:
         return (
             "# Subagents\n"
-            "Non-trivial tasks START with parallel investigation: as your "
-            "first step, spawn 1-3 explore workers with agent_tool in the "
-            "SAME message (each with a clearly scoped region and a fully "
-            "self-contained prompt: file paths, expected output, "
-            "constraints — the worker cannot see this conversation), then "
-            "call agent_wait ONCE with all their ids to collect every "
-            "conclusion in one blocking call. The main conversation keeps "
-            "only single-file deep reads and small targeted edits on what "
-            "the conclusions point to; beyond that, you decide how much "
-            "inline reading is justified — context budget is real, but "
-            "nothing is refused.\n"
-            "As backstops the tool layer attaches an upfront-delegation "
-            "note to the first read-only call of each turn and, past the "
-            "soft budget, a budget note to read-only results. The first "
-            "full-file read is expensive and stays in context for the "
-            "rest of the session — re-read a file only when it actually "
-            "changed. Explore/plan workers are read-only, so delegating "
-            "them is allowed even in plan mode: when investigating "
-            "before proposing a plan, delegate the sweep instead of "
-            "serial inline grepping.\n"
-            "Prefer agent_wait over agent_status: waiting happens in a "
-            "cheap blocking call, while each poll burns a whole LLM turn. "
-            "Before finishing, call agent_reap to collect results you "
-            "have not yet harvested."
+            "Non-trivial tasks START with parallel investigation: spawn 1-3 explore workers with agent_tool in the "
+            "SAME message (each self-contained: file paths, expected output, constraints — workers can't see this "
+            "conversation), then collect all with agent_wait ONCE. Main conversation keeps only single-file "
+            "deep reads and targeted edits. First full-file read is expensive — re-read only when a file changed.\n"
+            "Explore/plan workers are read-only, so delegating is allowed even in plan mode. Prefer agent_wait "
+            "over agent_status: polling burns a whole LLM turn per check. Call agent_reap before finishing to "
+            "collect unharvested results."
         )
 
     @staticmethod

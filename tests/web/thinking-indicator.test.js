@@ -49,6 +49,7 @@ test("syncThinkingIndicator: 已在列尾时重复调用不移动节点 (动画�
   w.syncThinkingIndicator();
   assert.equal(count(), 0, "已在列尾: 重复调用不得 appendChild (移动=动画重播)");
   assert.equal(col.lastElementChild.id, "thinking");
+  w.runOf(sid).busy = false; w.syncThinkingIndicator();   // 收秒表: interval 不清会吊住 node --test
 });
 
 test("syncThinkingIndicator: 被新节点盖过列尾后, 调用把它移回列尾", () => {
@@ -69,6 +70,7 @@ test("syncThinkingIndicator: 被新节点盖过列尾后, 调用把它移回列�
   w.syncThinkingIndicator();
   assert.equal(count(), 1, "不在列尾: 恰好挪一次");
   assert.equal(col.lastElementChild.id, "thinking");
+  w.runOf(sid).busy = false; w.syncThinkingIndicator();   // 收秒表: interval 不清会吊住 node --test
 });
 
 test("syncThinkingIndicator: 切换会话列时把节点挪到新列尾", () => {
@@ -83,6 +85,7 @@ test("syncThinkingIndicator: 切换会话列时把节点挪到新列尾", () => 
   w.syncThinkingIndicator();
   assert.equal(w.colOf(sidB).lastElementChild.id, "thinking", "节点跟到新会话列尾");
   assert.equal(w.colOf(sidA).querySelector("#thinking"), null, "旧列不再持有");
+  w.runOf(sidA).busy = false; w.runOf(sidB).busy = false; w.syncThinkingIndicator();   // 收秒表
 });
 
 test("syncThinkingIndicator: 空闲会话隐藏转圈", () => {
@@ -93,4 +96,46 @@ test("syncThinkingIndicator: 空闲会话隐藏转圈", () => {
   w.syncThinkingIndicator();
   const el = w.document.getElementById("thinking");
   assert.equal(el.style.display, "none");
+});
+
+test("syncThinkingIndicator: 忙碌时显示逐秒计时, 空闲时清 interval 并归零", () => {
+  const w = loadApp();
+  const sid = "s-timer";
+  w.__state().sessionId = sid;
+  const run = w.runOf(sid);
+  run.busy = true;
+  w.syncThinkingIndicator();
+  const el = w.document.getElementById("thinking");
+  assert.ok(el._timer, "忙碌: 启动秒表 interval");
+  assert.ok(run._turnT0, "起点记在 run 上(多会话各算各的)");
+  const txt1 = el.querySelector(".t").textContent;
+  assert.match(txt1, /(工作了|Worked for )\s*\d+s$/, "显示「工作了 Ns」整秒计时(无小数)");
+
+  w.runOf(sid).busy = false;
+  w.syncThinkingIndicator();
+  assert.equal(el._timer, null, "收口: interval 已清 (jsdom 里不清会吊住 node --test)");
+  assert.equal(run._turnT0, null, "起点归零, 下一轮从 0 重计");
+  assert.equal(el.style.display, "none");
+});
+
+test("syncThinkingIndicator: 会话切换时秒表跟随新会话的轮次起点", () => {
+  const w = loadApp();
+  const sidA = "s-tm-a", sidB = "s-tm-b";
+  w.__state().sessionId = sidA;
+  w.runOf(sidA).busy = true;
+  w.syncThinkingIndicator();
+  const t0A = w.runOf(sidA)._turnT0;
+  assert.ok(t0A, "A 轮起点已记");
+
+  w.__state().sessionId = sidB;
+  w.runOf(sidB).busy = true;
+  w.syncThinkingIndicator();
+  const t0B = w.runOf(sidB)._turnT0;
+  assert.ok(t0B && Math.abs(t0B - t0A) < 50, "B 有自己的起点(刚启动, 与 A 差 <50ms)");
+  assert.notEqual(w.runOf(sidA)._turnT0, null, "A 的起点保留(切回继续跑)");
+
+  w.__state().sessionId = sidA;
+  w.runOf(sidA).busy = false;
+  w.syncThinkingIndicator();   // A 收口: 清 A 的起点; #thinking 的 timer 被清
+  assert.equal(w.runOf(sidA)._turnT0, null, "A 收口后起点归零");
 });

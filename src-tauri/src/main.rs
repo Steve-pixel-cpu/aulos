@@ -1714,6 +1714,11 @@ fn create_main_window(app: &AppHandle) -> Result<(), String> {
         // 窗口不会触发整页跳转。
         .disable_drag_drop_handler()
         .initialization_script(&bridge_js);
+    let builder = if let Some(ico) = app.default_window_icon().cloned() {
+        builder.icon(ico).map_err(|e| e.to_string())?
+    } else {
+        builder
+    };
     // Windows 上主窗常透明: 系统云母(Fluent·系统云母风格)要求窗口本体透明,
     // DWM 才能把壁纸采样垫到底下。运行期无法切换透明(Tauri 2 无该 API),
     // 故一律透明——loading 页与普通风格页面自带不透明底, 观感不受影响;

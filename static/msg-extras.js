@@ -127,9 +127,59 @@ const mm = $("msg-minimap");
 const mmPop = $("mm-pop");
 let mmTimer = null;
 
+/* 刻度滑动视窗常量:
+ * - MM_STEP: 相邻刻度恒定间距 11px (>=10px), 消息再多也绝不挤压重叠;
+ * - MM_MAX_VIS: 单屏视窗最多展示约 25 枚刻度, 超出时围绕当前阅读位置平滑滑动,
+ *   悬停在刻度轨上亦可滚轮自由平移浏览全部消息。 */
+const MM_STEP = 11;
+const MM_MAX_VIS = 25;
+const MM_PAD = 8;
+let mmCurrentShift = 0;
+let mmManualShift = null;
+let mmActiveIdx = 0;
+
 function mmScheduleRebuild() {
   clearTimeout(mmTimer);
   mmTimer = setTimeout(mmRebuild, 150);
+}
+
+function mmLayoutTicks(focusIdx) {
+  if (mm.hidden || !mm.children.length) return;
+  const el = $("messages");
+  const count = mm.children.length;
+  const maxWinH = (MM_MAX_VIS - 1) * MM_STEP + MM_PAD * 2;
+  const rawClientH = el.clientHeight > 0 ? Math.round(el.clientHeight * 0.65) : maxWinH;
+  const winH = Math.max(88, Math.min(rawClientH, maxWinH));
+  const hostH = el.clientHeight > 0 ? el.clientHeight : winH;
+  mm.style.top = (el.offsetTop + Math.round((hostH - winH) / 2)) + "px";
+  mm.style.height = winH + "px";
+
+  const innerH = Math.max(0, winH - MM_PAD * 2);
+  const totalSpan = Math.max(0, (count - 1) * MM_STEP);
+  const windowed = totalSpan > innerH;
+  mm.classList.toggle("windowed", windowed);
+
+  let shift = 0;
+  let baseTop = MM_PAD + (innerH - totalSpan) / 2;
+  if (windowed) {
+    baseTop = MM_PAD;
+    const maxShift = totalSpan - innerH;
+    const idx = typeof focusIdx === "number" ? focusIdx : mmActiveIdx;
+    const ideal = idx * MM_STEP - innerH / 2;
+    shift = mmManualShift != null
+      ? Math.max(0, Math.min(maxShift, mmManualShift))
+      : Math.max(0, Math.min(maxShift, ideal));
+  } else {
+    mmManualShift = null;
+  }
+  mmCurrentShift = shift;
+
+  for (let i = 0; i < count; i++) {
+    const tick = mm.children[i];
+    const y = baseTop + i * MM_STEP - shift;
+    tick.style.top = y + "px";
+    tick.classList.toggle("mm-culled", windowed && (y < -4 || y > winH + 4));
+  }
 }
 
 function mmRebuild() {
@@ -142,36 +192,24 @@ function mmRebuild() {
   const rows = col ? [...col.querySelectorAll(".msg.user")] : [];
   const scrollable = el.scrollHeight - el.clientHeight > 2;
   if (!rows.length || !scrollable) {
+    mmManualShift = null;
     mmPop.hidden = true; mm.hidden = true; mm.textContent = ""; return;
   }
-  // 无变化早退: 流式输出期间内容增高也会触发 ResizeObserver → 每 150ms
-  // 重建一次并无条件 mmPop.hidden=true, 悬停预览卡必被吞 (2026-10-20
-  // 事故)。用户行集合 (身份序列) 未变时只更新激活态, 不动刻度 DOM——
-  // hover 中的预览卡与刻度保持原样。
+  // 无变化早退: 用户行身份序列未变时保留既有 DOM 与悬停预览卡,
+  // 但仍经 mmUpdateActive -> mmLayoutTicks 重算视窗高度与刻度坐标
+  // (修复首帧 clientHeight=0 后 ResizeObserver 触发时刻度停留在 0px 堆叠的问题)。
   const sameRows = mm.children.length === rows.length &&
     [...mm.children].every((tick, i) => tick._row === rows[i]);
   if (sameRows) { mm.hidden = false; mmUpdateActive(); return; }
+  mmManualShift = null;
   mmPop.hidden = true;
   mm.textContent = "";
   mm.hidden = false;
-  // 轨道按消息区可视范围垂直居中: 高度收窄到 70%, 上下各留 15%
-  const trackH = Math.round(el.clientHeight * 0.7);
-  mm.style.top = el.offsetTop + Math.round((el.clientHeight - trackH) / 2) + "px";
-  mm.style.height = trackH + "px";
-  const H = mm.clientHeight;
   const frag = document.createDocumentFragment();
-  // 固定间距排成一簇、整簇垂直居中; 超过轨道容纳量时退化为等距摊满。
-  const step = 10;
-  const span = (rows.length - 1) * step;
-  const gap = rows.length > 1
-    ? (span < H ? step : H / (rows.length - 1))
-    : 0;
-  const top0 = rows.length > 1 ? (H - (rows.length - 1) * gap) / 2 : H / 2;
-  rows.forEach((row, i) => {
+  rows.forEach(row => {
     const tick = document.createElement("button");
     tick.className = "mm-tick";
     tick.type = "button";
-    tick.style.top = (top0 + i * gap) + "px";
     tick._row = row;
     tick._text = mmSummary(row);
     tick._time = mmRelTime(row._ts);
@@ -208,16 +246,23 @@ function mmRelTime(ts) {
   }
 }
 
-/* 激活态: 视口中线以上最近的一条用户消息 */
+/* 激活态: 视口中线以上最近的一条用户消息, 并联动滑动视窗居中跟随 */
 function mmUpdateActive() {
   if (mm.hidden) return;
   const el = $("messages");
   const mid = el.scrollTop + el.clientHeight / 2;
   let best = null;
-  for (const tick of mm.children) {
-    if (tick._row && tick._row.offsetTop <= mid) best = tick;
+  let bestIdx = 0;
+  for (let i = 0; i < mm.children.length; i++) {
+    const tick = mm.children[i];
+    if (tick._row && tick._row.offsetTop <= mid) {
+      best = tick;
+      bestIdx = i;
+    }
   }
+  mmActiveIdx = bestIdx;
   for (const tick of mm.children) tick.classList.toggle("active", tick === best);
+  mmLayoutTicks(bestIdx);
 }
 
 /* 刻度交互: 悬停出预览卡(刻度右侧, 视口内钳位), 点击平滑定位;
@@ -241,7 +286,9 @@ function mmTickFromEvent(e) {
   const y = e.clientY - r.top;
   let best = -1, bestD = Infinity;
   for (let i = 0; i < mm.children.length; i++) {
-    const d = Math.abs(parseFloat(mm.children[i].style.top) - y);
+    const tick = mm.children[i];
+    if (tick.classList.contains("mm-culled")) continue;
+    const d = Math.abs(parseFloat(tick.style.top) - y);
     if (d < bestD) { bestD = d; best = i; }
   }
   return bestD <= 12 ? best : null;   // 稍微离轨也认, 出范围即收回
@@ -283,10 +330,27 @@ mm.addEventListener("pointermove", e => {
 });
 mm.addEventListener("pointerleave", () => {
   mmFountain(null);
+  if (mmManualShift != null) {
+    mmManualShift = null;
+    mmLayoutTicks(mmActiveIdx);
+  }
   clearTimeout(mmPopTimer);
   mmPopIdx = null;
   mmPop.hidden = true;
 });
+mm.addEventListener("wheel", e => {
+  if (mm.hidden || !mm.classList.contains("windowed")) return;
+  e.preventDefault();
+  const winH = parseFloat(mm.style.height) || 280;
+  const innerH = Math.max(0, winH - MM_PAD * 2);
+  const maxShift = Math.max(0, (mm.children.length - 1) * MM_STEP - innerH);
+  const base = mmManualShift != null ? mmManualShift : mmCurrentShift;
+  mmManualShift = Math.max(0, Math.min(maxShift, base + e.deltaY * 0.45));
+  mmLayoutTicks(mmActiveIdx);
+  const idx = mmTickFromEvent(e);
+  mmFountain(idx);
+  mmPopArm(idx);
+}, { passive: false });
 mm.addEventListener("pointerdown", e => {
   // 点击走就近吸附判定(与 hover 同源): 刻度只有 2px 高, e.target 精确
   // 命中率太低; 12px 吸附半径内都算点到, 也与当前波纹所指保持一致

@@ -33,6 +33,11 @@ function makeDom(html) {
     runScripts: "outside-only",
   });
   const { window } = dom;
+  // 秒表收口注册表: afterEach 钩子按此清 interval (见各测试文件顶部)
+  globalThis.__lastWin = window;
+  window.__runs = [];
+  const _runOf = window.runOf;
+  window.runOf = (id) => { const r = _runOf(id); if (r && !window.__runs.includes(r)) window.__runs.push(r); return r; };
   // jsdom 缺的浏览器 API, 最小桩 (集中此处, 不要散落到测试)
   window.matchMedia = window.matchMedia || (q => ({
     matches: false, media: q, addEventListener() {}, removeEventListener() {},
