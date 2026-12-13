@@ -1325,10 +1325,13 @@ async function selectSession(id) {
   run.unread = 0;               // 打开即已读: 不等历史加载完（否则徽标挂几秒）
   // 历史只在首次切入时拉一次; 之后切换不再重拉——流式 DOM 一直活着,
   // 后台轮次的内容就写在本列里, 切回即所见。
-  // 不 await: 长会话首次切入要拉全量历史并分片渲染, 挂起会让本次切换
-  // 的收尾（输入框/下拉回显）迟迟不做, 且快速连点两个会话时两次
-  // selectSession 在 await 边界交错、状态写到错误的会话上。
+  // 例外(20261212): 切语言时该会话正忙被标脏 → 切入(空闲后)补刷历史,
+  // 让工具卡/折叠组头等标签跟上新语言。
   if (!run.loaded && !run.loading) loadSessionHistory(id);
+  else if (run.loaded && run._langDirty && !run.busy && !run.loading) {
+    run._langDirty = false;
+    loadSessionHistory(id).catch(() => {});
+  }
   renderSessionList();
   refreshWorkdirTag();
   setBusyUi(run.busy);
@@ -1606,7 +1609,8 @@ function renderHistoryMessage(m) {
     // text 与 tool_use 交替出现: text → 气泡, tool_use → 卡片（登记待配对）
     let buf = [];
     const flush = () => {
-      if (buf.length) { addAssistantBubble(buf.join("")); buf = []; }
+      // 透传落盘 ts: 探索组「Worked for」整轮墙钟终点(20261212)
+      if (buf.length) { addAssistantBubble(buf.join(""), null, null, m.ts); buf = []; }
     };
     const run = pinnedRun || curRun();
     for (const b of m.blocks) {
@@ -2104,9 +2108,13 @@ window.applyLanguageHot = function (v) {
   try { if (typeof renderMcpSettings === "function") renderMcpSettings(); } catch (e) {}
   try { if (typeof window.__mmRebuild === "function") window.__mmRebuild(); } catch (e) {}
   // 消息区: 空闲时重拉历史让工具卡等标签换语言; 忙碌时不打扰流式 DOM
+  // (20261212) 忙碌跳过的会话标脏 _langDirty: 轮次收口/切入该会话时补刷,
+  // 否则忙碌会话的历史永远停在旧语言(用户实测: 切语言后「工作了」不翻)
   const run = state.runs && state.runs[state.sessionId];
   if (state.sessionId && (!run || !run.busy)) {
     loadSessionHistory(state.sessionId).catch(() => {});
+  } else if (run && run.busy) {
+    run._langDirty = true;
   }
 };
 

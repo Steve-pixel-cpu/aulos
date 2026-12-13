@@ -773,6 +773,7 @@ window.I18N_STRINGS_ZH = {
   "ws_handlers.113": "继续输入以排队后续修改",
   "ws_handlers.114": "提出后续修改要求",
   "ws_handlers.115": "<span class=\"spin\"></span><span class=\"t\">工作中…</span>",
+  "ws_handlers.900": "工作了 ",
   "ws_handlers.116": "创建会话失败: ",
   "ws_handlers.117": "已过期 · 继续对话后重新规划",
   "ws_handlers.118": "已完成",

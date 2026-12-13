@@ -791,6 +791,7 @@ window.I18N_STRINGS_EN = {
   "ws_handlers.113": "Keep typing to queue further changes",
   "ws_handlers.114": "Request further changes",
   "ws_handlers.115": "<span class=\"spin\"></span><span class=\"t\">Working…</span>",
+  "ws_handlers.900": "Worked for ",
   "ws_handlers.116": "Failed to create session: ",
   "ws_handlers.117": "Expired · will re-plan once the conversation resumes",
   "ws_handlers.118": "Completed",
