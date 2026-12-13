@@ -20,6 +20,22 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { makeDom } = require("./helpers");
 
+/* 秒表收口: syncThinkingIndicator 在 busy 会话里会起 1s interval,
+ * 测试结束后不清会吊住 node --test。afterEach 统一归零。 */
+test.afterEach(() => {
+  const w = (globalThis.__lastWin || {});
+  const doc = w.document;
+  const el = doc && doc.getElementById && doc.getElementById("thinking");
+  // 必须用 jsdom 自己的 clearInterval: outside-only eval 里的 setInterval
+  // 返回 jsdom 上下文的 timer, Node 的 clearInterval 不认识, 清不掉照样吊住进程
+  if (el && el._timer && w.clearInterval) { w.clearInterval(el._timer); el._timer = null; }
+  (w.__runs || []).forEach(r => { r._turnT0 = null; });
+  // 活折叠组的秒表一并收(发消息路径 beginTurnLiveGroup 会起表)
+  doc && doc.querySelectorAll && doc.querySelectorAll(".explore-group.live").forEach(g => {
+    if (g._timer && w.clearInterval) { w.clearInterval(g._timer); g._timer = null; }
+  });
+});
+
 const STATIC = path.join(__dirname, "..", "..", "static");
 // = index.html 完整 defer 序 (tooltip.js 按真实顺序插在 ui-dialogs 之后)
 const FILES = ["i18n/zh.js", "i18n/en.js", "i18n/i18n.js", "ui-dialogs.js", "tooltip.js",

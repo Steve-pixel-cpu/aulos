@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win",
-    "test:web": "node --test tests/web/*.test.js"
+    "test:web": "node --test --test-force-exit tests/web/*.test.js"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.4",
