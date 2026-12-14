@@ -714,6 +714,24 @@ def _disk_text(path) -> Optional[str]:
         return None
 
 
+def _detect_eol(text: str) -> str:
+    """探测文本的主导行尾: '\r\n' 占多数(且多于孤 '\n')返回 '\r\n', 否则 '\n'。
+    用于编辑/整写后保持文件原有行尾约定, 不做全文件改写。"""
+    crlf = text.count("\r\n")
+    if crlf == 0:
+        return "\n"
+    lf = text.count("\n") - crlf   # 孤立 \n（不含 CRLF 中的）
+    return "\r\n" if crlf > lf else "\n"
+
+
+def _to_native_eol(text: str, eol: str) -> str:
+    """把内存文本（LF 口径）的行尾统一为 eol。newline='' 写盘时用,
+    关闭 Python 的 os.linesep 自动翻译（Windows 上正是全文件 CRLF 污染根源）。"""
+    if eol == "\r\n":
+        return text.replace("\r\n", "\n").replace("\n", "\r\n")
+    return text.replace("\r\n", "\n")
+
+
 def _record_read_state(path, text: str) -> None:
     with _FILE_STATE_LOCK:
         _FILE_STATE[str(path)] = _content_hash(text)
@@ -768,13 +786,21 @@ def write_tool(params: dict, workdir: Optional[str] = None) -> str:
                 old_text = None   # 二进制/不可解码旧内容: diff 不可靠, 置 None 跳过
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, 'w', encoding="utf-8") as f:
+            # 保留磁盘文件原有行尾（新文件按 LF）: 覆盖 LF/CRLF 旧文件时写回
+            # 原主导行尾; newline='' 关闭 os.linesep 自动翻译（Windows 上
+            # 会把 LF 文件全文件改写成 CRLF, 污染 git blame/diff）。
+            disk_eol = _detect_eol(old_text) if existed and old_text is not None else "\n"
+            if disk_eol == "\r\n":
+                content = _to_native_eol(content, "\r\n")
+            with open(path, 'w', encoding="utf-8", newline='') as f:
                 f.write(content)
         except FileNotFoundError:
             return f'ERROR: directory not found {path}'
         except OSError as e:
             return f'ERROR: cannot write {path}: {e}'
-        _record_read_state(path, content)   # 写后刷新档案, 后续编辑以新内容为基准
+        # 写后档案按校验同口径记账（LF 归一化, 与 _check_write_allowed 一致;
+        # content 此刻可能是 CRLF 口径, 归一后再入账）。
+        _record_read_state(path, content.replace("\r\n", "\n"))   # 写后刷新档案
 
     new_lines = len(content.splitlines())
     if content and not content.endswith(NL):
@@ -818,6 +844,15 @@ def edit_file_tool(params: dict, workdir: Optional[str] = None) -> str:
         current = _disk_text(path)
         if current is None:
             return f"ERROR: cannot read {path}"
+        # 行尾探测必须按原始字节口径: read_text 的通用换行模式会把 CRLF
+        # 归一成 LF, 在归一化文本上探测永远得 LF, CRLF 文件就保不住。
+        try:
+            raw = path.read_bytes()
+            disk_eol = _detect_eol(raw.decode("utf-8", errors="replace"))
+        except OSError:
+            disk_eol = "\n"
+        if disk_eol == "\r\n":
+            pass  # 仅记录口径; 匹配与替换保持 LF 口径, 落盘时才翻译
         count = current.count(old)
         if count == 0:
             return (f"ERROR: old_string not found in {path}. Copy it verbatim "
@@ -829,11 +864,19 @@ def edit_file_tool(params: dict, workdir: Optional[str] = None) -> str:
                     f"unique, or set 'replace_all': true.")
         new_text = (current.replace(old, new) if replace_all
                     else current.replace(old, new, 1))
+        # 行尾保持: 内存始终 LF 口径匹配替换（弱模型给 \n 也能命中 CRLF 文件）,
+        # 落盘字节按磁盘主导行尾还原, newline='' 关闭 os.linesep 自动翻译,
+        # 杜绝全文件行尾改写（Windows 上曾把 LF 仓库文件整写成 CRLF）。
+        with_bytes = (_to_native_eol(new_text, "\r\n")
+                      if disk_eol == "\r\n" else new_text)
         try:
-            with open(path, 'w', encoding="utf-8") as f:
-                f.write(new_text)
+            with open(path, 'w', encoding="utf-8", newline='') as f:
+                f.write(with_bytes)
         except OSError as e:
             return f'ERROR: cannot write {path}: {e}'
+        # 写后档案按校验同口径记账（LF 归一化, 与 _check_write_allowed 的
+        # _disk_text 一致）: 否则 CRLF 文件编辑后立即被自己的写入判为
+        # 「外部改动」而拒绝连续编辑。
         _record_read_state(path, new_text)   # 写后刷新档案
     replaced = count if replace_all else 1
     delta = len(new_text) - len(current)
