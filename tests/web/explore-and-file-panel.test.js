@@ -323,3 +323,74 @@ test("思考先定格、打断后到: lastThinkRow 就近找回已定格的组�
   assert.equal(col.querySelector(".think-row"), null, "定格胶囊一起消失");
   assert.equal(col.querySelector(".note.stopped"), null, "不留任何残迹");
 });
+
+test("站点根路径可点, 通配/家目录不成胶囊, 近似匹配有提示", async () => {
+  const { window } = loadApp('window.__api = { get state() { return state; } };');
+  const run = window.runOf("s-fp-2");
+  run.currentWorkdir = "D:/repo";
+  window.__api.state.sessionId = "s-fp-2";
+  const calls = [];
+  const toasts = [];
+  const origToast = window.toast;
+  const origFetch = window.fetch;
+  window.toast = (msg) => toasts.push(String(msg));
+  window.fetch = async (url, opt) => {
+    calls.push(String(url));
+    if (String(url).startsWith("/api/file")) {
+      return {
+        ok: true,
+        json: async () => ({
+          path: "D:/repo/static/app.css",
+          rel_path: "static/app.css",
+          name: "app.css",
+          ext: "css",
+          total_lines: 1,
+          truncated: false,
+          content: "body {}\n",
+          matched_by: "name",
+        }),
+      };
+    }
+    return origFetch(url, opt);
+  };
+
+  const col = window.colOf("s-fp-2");
+  window.addAssistantBubble(
+    '<p>改了 <code>/static/app.css</code>，跑 <code>*.py</code>，看 <code>~/.aulos/settings.json</code></p>',
+    "改了", col);
+
+  const refs = col.querySelectorAll(".file-ref");
+  assert.equal(refs.length, 1, "只有站点根路径成胶囊; 通配符与家目录引用保持纯文本");
+
+  refs[0].click();
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(calls.some(u => u.includes("path=%2Fstatic%2Fapp.css")),
+    "点击按原路径请求, 由服务端解析为 workdir 内文件");
+  assert.equal(toasts.some(m => m.includes("static/app.css")), true,
+    "matched_by=name 时提示已按文件名匹配");
+  window.toast = origToast;
+});
+
+test("本地化 404: 文件不存在时面板显示可读提示而非英文原文", async () => {
+  const { window } = loadApp('window.__api = { get state() { return state; } };');
+  const run = window.runOf("s-fp-3");
+  run.currentWorkdir = "D:/repo";
+  window.__api.state.sessionId = "s-fp-3";
+  const origFetch = window.fetch;
+  window.fetch = async (url, opt) => {
+    if (String(url).startsWith("/api/file")) {
+      return { ok: false, status: 404, json: async () => ({ detail: "file not found: gone.md" }) };
+    }
+    return origFetch(url, opt);
+  };
+  const col = window.colOf("s-fp-3");
+  window.addAssistantBubble('<p>旧文件 <code>gone.md</code></p>', "旧文件", col);
+  const refs = col.querySelectorAll(".file-ref");
+  assert.equal(refs.length, 1);
+  refs[0].click();
+  await new Promise(r => setTimeout(r, 30));
+  const err = window.document.querySelector("#file-body .fp-err");
+  assert.ok(err, "面板出现错误态");
+  assert.equal(err.textContent.includes("gone.md"), true, "保留文件名");
+  assert.equal(err.textContent.includes("file not found:"), false, "不直接显示英文原文");
+});

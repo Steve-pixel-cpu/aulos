@@ -677,12 +677,17 @@ function makeFileRefBadge(ext) {
 
 /* 会话 workdir 树内判定: 与服务端 /api/file 同口径(20261210 权限收敛)。
  * 树外的文件名不渲染成链接——点了必然 404/403, 与其给个死链接不如纯文本。
- * 相对路径(不含盘符/不以 / 开头)天然树内, 直接放行交给服务端解析。 */
+ * 相对路径、以及站点根相对的 /static/app.css 都交给服务端按 workdir 解析
+ * (20261215: 后者此前被当成盘符绝对路径, 点了 403)。
+ * ~/... 家目录引用、通配符/占位符不是可打开文件, 不渲染。 */
 function fileRefInWorkdir(parsedPath) {
   const wd = activeSessionWorkdir();
   if (!wd) return false;   // 会话无 workdir: 服务端也会 400, 不给链接
   const p = parsedPath.replace(/^file:\/\/\//, "").replace(/^file:\/\//, "");
-  if (!/^[A-Za-z]:[\\/]/.test(p) && !p.startsWith("/")) return true;   // 相对路径
+  if (p.startsWith("~")) return false;            // 家目录引用必然在树外
+  if (/[*?<>]/.test(p)) return false;             // 通配/占位符(如 *.py、<id>.md)
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(p)) return false;   // .. 越界必然 403
+  if (!/^[A-Za-z]:[\\/]/.test(p)) return true;    // 相对路径或站点根路径
   try {
     const norm = (s) => s.replace(/[\\/]+/g, "/").replace(/[\\/]$/, "").toLowerCase();
     const w = norm(wd), t = norm(p);
@@ -1013,6 +1018,11 @@ async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
     }
     $("file-name").textContent = data.name || fallbackName;
     $("file-rel").textContent = data.rel_path || data.path || filePath;
+    if (data.matched_by === "name") {
+      // 原路径不存在, 服务端按文件名/目录片段找到了近似文件: 明确告知,
+      // 免得用户以为打开的是自己点的那个路径。
+      toast(t("app.179", { p0: data.rel_path || data.path || filePath }));
+    }
 
     let highlighted = escapeHtml(data.content || "");
     if (typeof hljs !== "undefined" && data.content && data.content.length <= 200 * 1024) {
@@ -1060,8 +1070,18 @@ async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
   } catch (e) {
     if (seq !== _filePanelSeq) return;
     body.innerHTML = '<div class="fp-state fp-err"></div>';
-    body.querySelector(".fp-err").textContent = e && e.message ? e.message : String(e);
+    body.querySelector(".fp-err").textContent = fileErrorText(e);
   }
+}
+
+/* /api/file 的 detail 是英文原文, 面板里直接展示太生硬; 两类常见失败换成
+ * 可操作的中文说明(其余未知错误保留原文, 方便排查)。 */
+function fileErrorText(e) {
+  const raw = e && e.message ? e.message : String(e);
+  const miss = /^file not found: (.*)$/.exec(raw);
+  if (miss) return t("app.180", { p0: miss[1] });
+  if (raw === "file outside session workdir") return t("app.181");
+  return raw;
 }
 
 if ($("file-close")) $("file-close").onclick = closeFilePanel;

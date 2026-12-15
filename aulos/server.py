@@ -2357,19 +2357,73 @@ async def api_list_dirs(path: str = ""):
 
 _FILE_PREVIEW_MAX_BYTES = 512 * 1024
 _FILE_SEARCH_SKIP_DIRS = frozenset({
-    ".git", ".venv", "venv", "node_modules", "target", "build",
-    "dist", ".worktrees", "__pycache__", ".mypy_cache", ".pytest_cache",
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "target", "build",
+    "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
+    ".worktrees", ".tox", ".next", ".nuxt",
 })
+# 模糊定位预算: 目录层级、遍历条目数与墙钟。宁可 404 也不让点击卡住事件线程。
+# 目录后缀探测只跳过真·重目录(VCS/依赖/构建缓存); build/dist/target 仍进入,
+# 否则 `build/x.js` 这类缺失前导目录的引用找不到。按文件名全树扫描那一阶段
+# 仍用上面的 _FILE_SEARCH_SKIP_DIRS(避免百万级产物文件拖垮兜底扫描)。
+_FILE_SEARCH_SKIP_HEAVY = frozenset({
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "site-packages",
+    ".next", ".nuxt", ".worktrees", ".tox",
+})
+_FILE_SEARCH_MAX_DEPTH = 10
+_FILE_SEARCH_MAX_DIRS = 100000      # 目录后缀探测: 只扫目录, 不看文件
+_FILE_SEARCH_MAX_ENTRIES = 300000   # 兜底按文件名全树扫描
+_FILE_SEARCH_MAX_SECONDS = 2.5
 
 
-def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]:
-    """解析前端点击的文件路径（支持 file:///、绝对路径、相对路径及工作区内裸文件名查找）。
+def _is_in_tree(target: Path, base: Path) -> bool:
+    """resolve 后必须是 base 的后代（或 base 本身的文件）。"""
+    return target == base or target.is_relative_to(base)
+
+
+def _walk_ci(cur: Path, parts: tuple[str, ...]) -> Optional[Path]:
+    """按小写名逐级进入(已确定起点)子目录, 末级要求是文件; 任一级缺失/失败返回 None。
+
+    用于目录后缀探测: 找到名为 want_dirs[0] 的目录后, 以大小写不敏感方式
+    验证剩余路径是否真实存在(POSIX 上大小写敏感文件系统也同口径)。
+    """
+    import os
+
+    for part in parts:
+        try:
+            with os.scandir(cur) as it:
+                nxt = None
+                for e in it:
+                    if e.name.lower() == part:
+                        nxt = Path(e.path)
+                        break
+        except OSError:
+            return None
+        if nxt is None:
+            return None
+        cur = nxt
+    try:
+        return cur.resolve() if cur.is_file() else None
+    except OSError:
+        return None
+
+
+def _locate_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path, str]:
+    """定位前端点击的文件（支持 file:///、绝对/相对路径、站点根路径与模糊匹配）。
 
     20261210 权限收敛: 只允许读取当前会话 workdir 树内的文件。workdir
     未设置/无效 → 一律 400 拒绝（不再退化到 Path.cwd() 搜全仓库——那会
     让任何会话读到 aulos 安装目录源码）。workdir 树外的绝对路径同样拒绝。
     前端在渲染阶段已做同口径校验（树外的文件名不渲染成链接）, 这里是
-    服务端兜底。"""
+    服务端兜底。
+
+    20261215 修复"点文件却 file not found": 模型常写站点根路径
+    (/static/app.css)、少写一层目录 (src-tauri/main.rs)、或引用隐藏目录
+    (.cargo/config.toml)、构建目录 (dist/latest.json) 下的真实文件。
+    直连路径未命中时按"文件名 + 目录公共前后缀"在树内打分定位, 返回
+    第三个值 "exact"/"name" 供前端提示已按文件名匹配。
+    """
+    import os
+    import time
     from urllib.parse import unquote
 
     p = unquote((raw_path or "").strip())
@@ -2382,6 +2436,10 @@ def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]
             p = "/" + p
     elif p.lower().startswith("file://"):
         p = p[7:]
+    if p.startswith("~"):
+        # ~/.aulos/... 这类家目录引用: 展开后走树内校验(通常 403), 不要当成
+        # 相对路径去/workdir下面找 ~ 目录。
+        p = os.path.expanduser(p)
 
     if not p:
         raise HTTPException(status_code=400, detail="empty file path")
@@ -2391,52 +2449,143 @@ def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]
 
     base = Path(workdir).resolve()
     cand = Path(p)
-    if cand.is_absolute():
-        target = cand.resolve()
+    # Windows 上 /static/app.css 不是绝对路径(is_absolute=False); POSIX 上是。
+    # 两种平台都先按"站点根相对 workdir"解释(Web 项目最常见), 再接受
+    # 确实落在树内的真绝对路径。
+    root_relative = p.startswith("/") and not (len(p) >= 2 and p[1] == ":")
+    tries: list[Path] = []
+    if root_relative:
+        tries.append((base / p.lstrip("/\\")).resolve())
+        abs_try = Path(p).resolve()
+        if _is_in_tree(abs_try, base):
+            tries.append(abs_try)
+    elif cand.is_absolute():
+        tries.append(cand.resolve())
     else:
-        target = (base / cand).resolve()
-    # 树内校验: resolve 后必须是 base 的后代（或 base 本身的文件）。
-    # is_relative_to 需 Python 3.9+; 项目基线 3.11, 直接用。
-    if not (target == base or target.is_relative_to(base)):
-        raise HTTPException(status_code=403, detail="file outside session workdir")
-    if target.is_file():
-        return target, base
+        tries.append((base / cand).resolve())
 
-    # 树内但不存在 → 裸文件名（如 app.css）或短后缀路径做有界浅搜（最多 4 层）
-    want_name = cand.name.lower()
-    want_parts = [x.lower() for x in cand.parts]
-    matches: list[Path] = []
-    stack: list[tuple[Path, int]] = [(base, 0)]
-    while stack:
-        cur, depth = stack.pop()
+    for target in tries:
+        if not _is_in_tree(target, base):
+            raise HTTPException(status_code=403, detail="file outside session workdir")
+        if target.is_file():
+            return target, base, "exact"
+
+    # 树内但原路径不存在 → 模糊定位
+    import time
+
+    want = cand.name.lower()
+    if not want or want in (".", "..") or any(ch in want for ch in "*?<>"):
+        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    want_dirs = tuple(x.lower() for x in cand.parts[:-1]
+                      if x not in ("", "/", "\\"))
+    deadline = time.monotonic() + _FILE_SEARCH_MAX_SECONDS
+
+    # 2) 目录后缀探测: 模型常省略前导目录(A/SRC/D/W.txt 写成 SRC/D/W.txt)。
+    #    只扫目录(比扫文件快一个量级、不受文件数预算影响): 找名为 want_dirs[0]
+    #    的目录, 再验证其下"剩余目录/文件名"是否存在。数万文件的仓库也能秒中。
+    if want_dirs:
+        first = want_dirs[0]
+        rest = want_dirs[1:] + (want,)
+        suffix_hits: list[tuple[int, str, Path]] = []
+        dstack: list[tuple[Path, int]] = [(base, 0)]
+        dirs_seen = 0
+        while dstack and dirs_seen < _FILE_SEARCH_MAX_DIRS:
+            if time.monotonic() > deadline:
+                break
+            cur, depth = dstack.pop()
+            dirs_seen += 1
+            try:
+                with os.scandir(cur) as it:
+                    for e in it:
+                        try:
+                            if not e.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        name = e.name.lower()
+                        nxt_depth = depth + 1
+                        sub = Path(e.path)
+                        if name == first:
+                            hit = _walk_ci(sub, rest)
+                            if hit is not None and _is_in_tree(hit, base):
+                                suffix_hits.append((nxt_depth, str(hit).lower(), hit))
+                        if (nxt_depth < _FILE_SEARCH_MAX_DEPTH
+                                and name not in _FILE_SEARCH_SKIP_HEAVY):
+                            dstack.append((sub, nxt_depth))
+            except OSError:
+                continue
+        if suffix_hits:
+            suffix_hits.sort(key=lambda m: (m[0], m[1]))
+            return suffix_hits[0][2], base, "name"
+
+    # 3) 兜底: 全树按文件名扫描, 目录按公共前缀/后缀打分(少写中间层/裸文件名)
+    found: list[tuple[int, int, int, str, Path]] = []
+    stack: list[tuple[Path, tuple[str, ...]]] = [(base, ())]
+    visited = 0
+    dirs_exact = False
+    while stack and visited < _FILE_SEARCH_MAX_ENTRIES:
+        if time.monotonic() > deadline:
+            break
+        cur, rel = stack.pop()
         try:
-            entries = list(cur.iterdir())
+            entries = list(os.scandir(cur))
         except OSError:
             continue
         for entry in entries:
-            name_low = entry.name.lower()
-            if entry.is_dir():
-                if depth < 4 and name_low not in _FILE_SEARCH_SKIP_DIRS and not name_low.startswith("."):
-                    stack.append((entry, depth + 1))
-            elif entry.is_file() and name_low == want_name:
-                if len(want_parts) == 1:
-                    matches.append(entry)
-                else:
-                    tail = [x.lower() for x in entry.parts[-len(want_parts):]]
-                    if tail == want_parts:
-                        matches.append(entry)
-        if len(matches) >= 8:
+            visited += 1
+            name = entry.name.lower()
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if (len(rel) < _FILE_SEARCH_MAX_DEPTH
+                        and name not in _FILE_SEARCH_SKIP_DIRS):
+                    stack.append((Path(entry.path), rel + (name,)))
+                continue
+            if name != want or not entry.is_file():
+                continue
+            prefix = 0
+            for a, b in zip(want_dirs, rel):
+                if a != b:
+                    break
+                prefix += 1
+            suffix = 0
+            for a, b in zip(reversed(want_dirs), reversed(rel)):
+                if a != b:
+                    break
+                suffix += 1
+            if len(found) < 500:
+                found.append((prefix, suffix, len(rel), entry.path.lower(),
+                              Path(entry.path)))
+            if want_dirs and prefix == len(want_dirs):
+                dirs_exact = True
+        if dirs_exact:
             break
-    if matches:
-        matches.sort(key=lambda m: (len(m.parts), str(m).lower()))
-        return matches[0].resolve(), base
 
-    raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    if not found:
+        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    found.sort(key=lambda m: (-m[0], -m[1], m[2], m[3]))
+    best_prefix, best_suffix = found[0][0], found[0][1]
+    if want_dirs and best_prefix == 0 and best_suffix == 0:
+        # 有多个同名文件、且与原路径毫无目录关联: 不猜, 保持 404。
+        if len(found) > 1:
+            raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    target = found[0][4].resolve()
+    if not _is_in_tree(target, base) or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    return target, base, "name"
+
+
+def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]:
+    """兼容入口: 只返回 (target, base); 需要匹配方式时用 _locate_preview_file。"""
+    target, base, _ = _locate_preview_file(raw_path, workdir)
+    return target, base
 
 
 def _read_preview_file(path: str = "", workdir: str = "") -> dict:
     """同步读取并校验预览文件内容（供 /api/file 线程池执行及单测直调）。"""
-    target, base = _resolve_preview_file(path, workdir)
+    target, base, matched_by = _locate_preview_file(path, workdir)
     try:
         size = target.stat().st_size
         with target.open("rb") as f:
@@ -2463,6 +2612,7 @@ def _read_preview_file(path: str = "", workdir: str = "") -> dict:
         "total_lines": text.count("\n") + (1 if text else 0),
         "truncated": truncated,
         "content": text,
+        "matched_by": matched_by,
     }
 
 
