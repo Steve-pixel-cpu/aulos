@@ -529,30 +529,40 @@ function bgBrightPref() {
   const v = parseFloat(localStorage.getItem(BG_BRIGHT_KEY));
   return Number.isFinite(v) && v >= 0 && v <= 100 ? v : BG_BRIGHT_DEFAULT;
 }
+/* 滑轨填充同步: .set-row range 用 --val 画 accent 已过段(黑条替换, 20261211)。
+ * 任何以代码改写 range.value 的地方都必须跟着调它, 否则 thumb 动了填充条不动
+ * (20261215 bug: 启动/打开设置回显存储值 78, --val 还停在初始 50%)。 */
+function syncRangeFill(el) {
+  if (!el) return;
+  const min = parseFloat(el.min || "0"), max = parseFloat(el.max || "100");
+  const v = parseFloat(el.value);
+  const pct = max > min && Number.isFinite(v) ? (v - min) / (max - min) * 100 : 100;
+  el.style.setProperty("--val", Math.max(0, Math.min(100, pct)).toFixed(1) + "%");
+}
 function applyBgBrightness() {
   const v = bgBrightPref();
   const st = document.documentElement.style;
   st.setProperty("--bg-dim", (2 - v / 50).toFixed(4));
   st.setProperty("--bg-surf", (1 - 0.26 * Math.max(-1, Math.min(1, (v - 50) / 50))).toFixed(4)); // 与 index.html 预绘制脚本同步
   const inp = $("bg-bright"), out = $("bg-bright-val");
-  if (inp) { inp.value = String(v); out.textContent = String(v); }
+  if (inp) {
+    inp.value = String(v);
+    syncRangeFill(inp);
+    out.textContent = String(v);
+  }
 }
 {
   const inp = $("bg-bright");
   inp.addEventListener("input", () => {
     const v = Math.round(parseFloat(inp.value));
     localStorage.setItem(BG_BRIGHT_KEY, String(v));
-    inp.style.setProperty("--val", ((v - inp.min) / (inp.max - inp.min) * 100).toFixed(1) + "%");
+    syncRangeFill(inp);
     applyBgBrightness();
   });
   inp.addEventListener("keydown", ev => ev.stopPropagation()); // 别冒泡成全局快捷键
 }
-/* 滑轨填充同步: .set-row range 用 --val 画 accent 已过段(黑条替换, 20261211) */
-{
-  const sync = (el) => el && el.style.setProperty("--val",
-    ((el.value - el.min) / (el.max - el.min) * 100).toFixed(1) + "%");
-  document.querySelectorAll('.set-row input[type="range"]').forEach(sync);
-}
+/* 开场同步: 其余 .set-row range 也用同一套 --val 填充口径 */
+document.querySelectorAll('.set-row input[type="range"]').forEach(syncRangeFill);
 applyBgBrightness();
 
 /* ---------- 设置 → MCP 服务器: 左列表 + 右表单, 防抖自动保存并热生效 ----------
@@ -934,8 +944,7 @@ function openSettings() {
   themeDd.setValue(themePref());   // 每次打开回显当前值
   $("fs-ui-input").value = String(fsUiPref());
   $("fs-code-input").value = String(fsChatPref());
-  $("bg-bright").value = String(bgBrightPref());
-  $("bg-bright-val").textContent = String(bgBrightPref());
+  applyBgBrightness();   // 回显当前值并同步滑轨 --val 填充（含边界推导）
   syncAccentInput();  // 迭代次数: 未加载过(服务端值未知)时留空给 placeholder 兜底, 已知则回显
   if (state.serverMaxIter != null) $("set-max-iter").value = String(state.serverMaxIter);
   syncBrowserVisibilityControls();   // 浏览器可见性: 回显状态值, 未加载过给安全默认
