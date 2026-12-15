@@ -182,4 +182,15 @@ STRINGS = {
     "server.062": "开机动画超出 50MB 限制",
     "server_settings.045": "开机动画开关需为布尔值，收到 {p0}",
     "server_settings.046": "外观偏好需为对象，收到 {p0}",
+    # 浏览器工具运行时（设置页「一键安装」）
+    "browser.001": "连接 PyPI 失败: {p0}",
+    "browser.002": "没有适配当前平台（{p0}）的 {p1} 安装包",
+    "browser.003": "下载失败: {p0}",
+    "browser.004": "安装包校验失败: {p0}",
+    "browser.005": "安装 Chromium 内核失败: {p0}",
+    "browser.006": "已有安装任务正在进行，请稍候",
+    "browser.007": "浏览器运行时尚未安装",
+    "browser.008": "解压安装包失败: {p0}",
+    "browser.009": "安装完成后仍无法导入 playwright",
+    "browser.010": "卸载失败: {p0}",
 }

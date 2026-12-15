@@ -10,7 +10,6 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "tzdata>=2026.4",
-    "playwright>=1.49",
     "mcp>=2",
     "pyyaml>=6.0",
     "pillow>=12.3.0",
@@ -19,6 +18,12 @@ dependencies = [
 [project.optional-dependencies]
 interactive = [
     "prompt-toolkit>=3.0.53",
+]
+# 浏览器工具（browser_*）: 只有需要实际操作网页时才装。默认安装/打包不再
+# 携带 playwright（其驱动 node.exe 约 90MB, 占后端体积一半以上）。
+# 源码环境: uv sync --extra browser && playwright install chromium
+browser = [
+    "playwright>=1.49",
 ]
 
 [dependency-groups]

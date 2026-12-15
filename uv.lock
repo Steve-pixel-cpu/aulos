@@ -70,7 +70,6 @@ dependencies = [
     { name = "mcp" },
     { name = "openai" },
     { name = "pillow" },
-    { name = "playwright" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -79,6 +78,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+browser = [
+    { name = "playwright" },
+]
 interactive = [
     { name = "prompt-toolkit" },
 ]
@@ -97,7 +99,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2" },
     { name = "openai", specifier = ">=1.60.0" },
     { name = "pillow", specifier = ">=12.3.0" },
-    { name = "playwright", specifier = ">=1.49" },
+    { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.49" },
     { name = "prompt-toolkit", marker = "extra == 'interactive'", specifier = ">=3.0.53" },
     { name = "pydantic", specifier = ">=2.13.5" },
     { name = "python-dotenv", specifier = ">=1.2.3" },
@@ -105,7 +107,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2026.4" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
-provides-extras = ["interactive"]
+provides-extras = ["interactive", "browser"]
 
 [package.metadata.requires-dev]
 dev = [

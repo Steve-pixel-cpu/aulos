@@ -187,4 +187,15 @@ STRINGS = {
     "server.062": "Boot animation exceeds the 50MB limit",
     "server_settings.045": "Boot animation toggle must be a boolean, got {p0}",
     "server_settings.046": "Appearance preferences must be an object, got {p0}",
+    # Browser tool runtime (one-click install in Settings)
+    "browser.001": "Failed to reach PyPI: {p0}",
+    "browser.002": "No {p1} package is available for this platform ({p0})",
+    "browser.003": "Download failed: {p0}",
+    "browser.004": "Package verification failed: {p0}",
+    "browser.005": "Failed to install the Chromium engine: {p0}",
+    "browser.006": "Another install task is already running, please wait",
+    "browser.007": "The browser runtime is not installed yet",
+    "browser.008": "Failed to extract the package: {p0}",
+    "browser.009": "playwright still cannot be imported after installation",
+    "browser.010": "Uninstall failed: {p0}",
 }

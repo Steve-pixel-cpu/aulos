@@ -22,15 +22,26 @@ if [ -n "$VERSION" ]; then
 fi
 
 echo "[1/4] Syncing project venv and installing PyInstaller..."
-uv sync
+if [ "${AULOS_BUNDLE_BROWSER:-}" = "1" ]; then
+  uv sync --extra browser
+else
+  uv sync
+fi
 uv pip install --python .venv/bin/python pyinstaller
 
-echo "[2/4] Freezing Python backend (static/ bundled, uvicorn hidden imports declared)..."
+echo "[2/4] Freezing Python backend (static/ bundled, onedir, uvicorn hidden imports declared)..."
 mkdir -p build/server
-.venv/bin/python -m PyInstaller --noconfirm --clean --onefile \
+rm -f build/server/aulos-server
+rm -rf build/server/aulos-server
+# onedir: 启动免解压。playwright driver（~90MB）默认排除, 需要浏览器工具时
+# AULOS_BUNDLE_BROWSER=1 ./build-mac.sh
+BROWSER_ARG=(--exclude-module playwright)
+if [ "${AULOS_BUNDLE_BROWSER:-}" = "1" ]; then BROWSER_ARG=(--collect-all playwright); fi
+.venv/bin/python -m PyInstaller --noconfirm --clean --onedir \
   --name aulos-server \
   --distpath build/server --workpath build/pyinstaller --specpath build/pyinstaller \
   --add-data "$PWD/static:static" \
+  "${BROWSER_ARG[@]}" \
   --hidden-import uvicorn.logging \
   --hidden-import uvicorn.loops \
   --hidden-import uvicorn.loops.asyncio \

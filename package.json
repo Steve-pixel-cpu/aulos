@@ -27,11 +27,8 @@
     ],
     "extraResources": [
       {
-        "from": "build/server",
-        "to": "server",
-        "filter": [
-          "aulos-server*"
-        ]
+        "from": "build/server/aulos-server",
+        "to": "server"
       },
       {
         "from": "pets",

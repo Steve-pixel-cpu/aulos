@@ -11,8 +11,8 @@ REM Setting a version syncs tauri.conf.json, Cargo.toml, pyproject.toml
 REM (scripts\set-version.js) and package.json / package-lock.json (npm version).
 REM Shared steps:
 REM   [1/2] install PyInstaller into the project venv
-REM   [2/2] freeze server.py into build\server\aulos-server.exe
-REM Tauri branch:   copy backend exe into src-tauri\server -> cargo tauri build
+REM   [2/2] freeze server.py into build\server\aulos-server\ (onedir)
+REM Tauri branch:   copy backend dir into src-tauri\server -> cargo tauri build
 REM                 (auto-update: sign with .tauri\aulos.key -> .sig artifact;
 REM                  then make-latest.js writes dist\latest.json for the updater)
 REM Electron branch: npm install (if needed) -> electron-builder --win
@@ -62,18 +62,32 @@ if errorlevel 1 exit /b 1
 
 echo.
 echo ====== [2/2] Freezing Python backend (static/ bundled, uvicorn hidden imports) ======
-REM --collect-all playwright: the browser tool's driver (node.exe + scripts,
-REM ~100MB) is data shipped inside the package; PyInstaller's static analysis
-REM cannot see it, so it must be collected explicitly, or the frozen browser_*
-REM tools fail with "Executable doesn't exist" / missing driver. The desktop
-REM app falls back to a local Edge/Chrome channel (see browser_tools._launch),
-REM so no "playwright install" is needed.
+REM --onedir: 启动免解压 —— onefile 每次启动都要把整个归档解到临时目录, 还多一个
+REM bootloader 父进程（内存峰值 + 退出残留风险）。产物是 build\server\aulos-server\
+REM 整个目录, tauri.conf.json 的 resources 按目录映射（"server" -> "resources/server"）。
+REM
+REM 浏览器工具（playwright）默认不打进包: 其 driver（node.exe + 脚本）解压后约
+REM 100MB, 占后端体积一半以上, 而多数用户用不到。需要浏览器工具的定制包先
+REM   set AULOS_BUNDLE_BROWSER=1
+REM 再跑本脚本 —— 只有这时才 --collect-all playwright（同时把 driver 收进包）。
+REM 注意: 只不写 --collect-all 不够 —— PyInstaller 的 playwright hook 仍会
+REM 把 driver 收进来。默认必须 --exclude-module 整个排除。
+set "BROWSER_ARG=--exclude-module playwright"
+if not "%AULOS_BUNDLE_BROWSER%"=="1" goto :browser_arg_ready
+REM Custom build: make sure playwright is installed (the base install excludes it).
+uv pip install --python .venv\Scripts\python.exe "playwright>=1.49"
+if errorlevel 1 exit /b 1
+set "BROWSER_ARG=--collect-all playwright"
+:browser_arg_ready
 if not exist build\server mkdir build\server
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile ^
+REM 清掉旧产物（可能是上一版的 onefile exe, 或旧的 onedir 目录里的残留文件）
+if exist build\server\aulos-server.exe del /q build\server\aulos-server.exe >nul 2>&1
+if exist build\server\aulos-server rmdir /s /q build\server\aulos-server >nul 2>&1
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir ^
   --name aulos-server ^
   --distpath build\server --workpath build\pyinstaller --specpath build\pyinstaller ^
   --add-data "%~dp0static;static" --add-data "%~dp0pyproject.toml;." ^
-  --collect-all playwright ^
+  %BROWSER_ARG% ^
   --hidden-import uvicorn.logging ^
   --hidden-import uvicorn.loops ^
   --hidden-import uvicorn.loops.asyncio ^
@@ -96,10 +110,13 @@ if /i "%TARGET%"=="electron" goto :do_electron
 if /i "%TARGET%"=="both" goto :do_tauri
 :do_tauri
 echo.
-echo ====== Tauri [1/2] Copying backend exe into src-tauri\server ======
+echo ====== Tauri [1/2] Staging backend dir into src-tauri\server ======
+REM onedir: exe + _internal 整个目录都要进安装包。/MIR 顺手清掉上一次构建的
+REM 残留文件（PyInstaller 升级后依赖/模块名会变）。robocopy 退出码 1 = 有复制,
+REM 只有 >= 8 才是失败。
 if not exist src-tauri\server mkdir src-tauri\server
-copy /y build\server\aulos-server.exe src-tauri\server\
-if errorlevel 1 exit /b 1
+robocopy build\server\aulos-server src-tauri\server /MIR /NFL /NDL /NJH /NJS >nul
+if errorlevel 8 exit /b 1
 
 REM Ship desktop-pet assets with the package: pets\ -> src-tauri\pets\
 REM (tauri.conf resources then installs them to <install dir>\pets\).

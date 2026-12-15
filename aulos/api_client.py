@@ -7,13 +7,32 @@ import sys
 import threading
 from json import JSONDecodeError
 
-import anthropic
 import httpx2 as httpx
-import openai
-from openai import OpenAI
 from pydantic import BaseModel
 
 from aulos.render import MarkdownStreamPrinter
+
+# --- 惰性 SDK 导入: 服务启动不付 anthropic/openai 的导入成本（实测各 ~1.0s /
+# ~0.4s, 占 Web 后端启动时间的近一半）。两者只在真正建连/判定 SDK 异常时
+# 才需要, 因此推迟到首次使用; 模块级缓存保证只导入一次。
+_anthropic_mod = None
+_openai_mod = None
+
+
+def _anthropic():
+    global _anthropic_mod
+    if _anthropic_mod is None:
+        import anthropic as _m
+        _anthropic_mod = _m
+    return _anthropic_mod
+
+
+def _openai():
+    global _openai_mod
+    if _openai_mod is None:
+        import openai as _m
+        _openai_mod = _m
+    return _openai_mod
 
 # 流式读超时拆分: connect 上限压到 15s——stalled 建连快速失败落入重试
 # 循环的 should_stop 轮询点, 打断立即生效（此前 connect/read 共用 300s,
@@ -44,7 +63,7 @@ def _api_stream_timeout() -> httpx.Timeout:
 
 
 def _openai_client(api_key: str, base_url: str | None, timeout,
-                   max_retries: int = 0) -> OpenAI:
+                   max_retries: int = 0) -> "OpenAI":
     """构造 openai 客户端的单点入口, 兼容 openai 3.x 的构造期凭据校验。
 
     3.x 起 OpenAI(api_key="") 直接抛 Missing credentials（1.x 允许, 调用时
@@ -54,13 +73,13 @@ def _openai_client(api_key: str, base_url: str | None, timeout,
     未来可能移除）, 所以隔离在这里: 若未来版本删掉该参数, 只需改这一个
     函数（例如换占位 key 方案）, 三处调用点不动。"""
     try:
-        return OpenAI(api_key=api_key, base_url=base_url,
-                      timeout=timeout, max_retries=max_retries,
-                      _enforce_credentials=False)
+        return _openai().OpenAI(api_key=api_key, base_url=base_url,
+                                timeout=timeout, max_retries=max_retries,
+                                _enforce_credentials=False)
     except TypeError:
         # 老版本（<3.x）没有该参数: 空 key 本就合法, 直接构造
-        return OpenAI(api_key=api_key, base_url=base_url,
-                      timeout=timeout, max_retries=max_retries)
+        return _openai().OpenAI(api_key=api_key, base_url=base_url,
+                                timeout=timeout, max_retries=max_retries)
 
 from abc import ABC, abstractmethod
 from typing import List, Literal, Dict, final, Optional, Callable
@@ -472,13 +491,13 @@ def _collect_usage(acc: dict, usage) -> None:
 
 def _map_to_retry_error(e: Exception) -> Optional[RetryApiError]:
     """anthropic SDK 异常 → retry.ApiError，决定可否重试。None = 非 API 错误, 直接抛。"""
-    if isinstance(e, anthropic.AuthenticationError):
+    if isinstance(e, _anthropic().AuthenticationError):
         return RetryAuthError(str(e))
-    if isinstance(e, anthropic.RateLimitError):
+    if isinstance(e, _anthropic().RateLimitError):
         return RetryHttpApiError(429, str(e))
-    if isinstance(e, anthropic.APIConnectionError):   # 含 APITimeoutError
+    if isinstance(e, _anthropic().APIConnectionError):   # 含 APITimeoutError
         return RetryConnectionError(str(e))
-    if isinstance(e, anthropic.APIStatusError):
+    if isinstance(e, _anthropic().APIStatusError):
         return RetryHttpApiError(e.status_code, str(e))
     return None
 
@@ -639,10 +658,30 @@ class ClaudeApiClient(ApiClient):
         # 流式读超时: 两条流式事件之间最大间隔 300s。没有它，一条 stalled 的
         # 连接会让 run_turn 永久挂死（CLI 卡死 / Web 端 busy 永远不解锁）
         # max_retries=0: SDK 自带重试关闭, 重试策略（退避/上限）统一归 retry.py
-        self.raw_client = anthropic.Anthropic(api_key=api_key, base_url=base_url,
-                                              timeout=_api_stream_timeout(),
-                                              max_retries=0)
-        self.client = self.raw_client
+        # 底层 SDK 客户端惰性建立: 这里只保存参数, 首次真实调用才 import
+        # anthropic 并实例化——Web 后端启动不再为它付 ~1s 导入成本。
+        self._raw_client = None
+        self.client = None
+
+    def _ensure_raw_client(self):
+        if self._raw_client is None and self.client is None:
+            self._raw_client = _anthropic().Anthropic(
+                api_key=self._api_key, base_url=self._base_url,
+                timeout=_api_stream_timeout(), max_retries=0)
+            self.client = self._raw_client
+        elif self._raw_client is None:
+            # 测试/宿主显式替换了 client: 以此为准, 不覆盖也不触发真实建连
+            self._raw_client = self.client
+        return self._raw_client
+
+    @property
+    def raw_client(self):
+        return self._ensure_raw_client()
+
+    @raw_client.setter
+    def raw_client(self, value):
+        self._raw_client = value
+        self.client = value
 
     def configure(self,
                   base_url: str | None = None,
@@ -660,10 +699,9 @@ class ClaudeApiClient(ApiClient):
         if new_key != self._api_key or new_url != self._base_url:
             self._api_key = new_key
             self._base_url = new_url
-            self.raw_client = anthropic.Anthropic(
-                api_key=new_key, base_url=new_url or None,
-                timeout=_api_stream_timeout(), max_retries=0)
-            self.client = self.raw_client
+            # 失效即可, 下次调用按新配置惰性重建
+            self._raw_client = None
+            self.client = None
 
     def reset_to(self, api_key: str, model: str, base_url: str | None = None,
                  on_event: Optional[WireObserver] = None) -> None:
@@ -673,10 +711,8 @@ class ClaudeApiClient(ApiClient):
         self.model = model
         if on_event is not None:
             self._on_event = on_event
-        self.raw_client = anthropic.Anthropic(api_key=api_key, base_url=base_url,
-                                              timeout=_api_stream_timeout(),
-                                              max_retries=0)
-        self.client = self.raw_client
+        self._raw_client = None
+        self.client = None
 
     @property
     def api_key(self) -> str:
@@ -762,6 +798,7 @@ class ClaudeApiClient(ApiClient):
         使用: 不带工具声明、不在终端回放。emit_output None = 用实例默认。
         on_event: 线级事件观察者（协议中立 WireEvent, 按线上顺序回调）;
         None = 回退实例观察者（见 configure/reset_to）, 都没有则无人观察。"""
+        self._ensure_raw_client()
         events: List[AssistantEvent] = []
         # 观察者解析顺序: 显式参数 > provider（按轮惰性解析, server 用）
         # > 实例静态值。三个来源都没有则无人观察。
@@ -796,7 +833,7 @@ class ClaudeApiClient(ApiClient):
                 try:
                     # ExitStack 只在进入成功后登记清理: 失败的尝试无残留, 可安全重试
                     return stack.enter_context(self.client.messages.stream(**kwargs))
-                except anthropic.BadRequestError as e:
+                except _anthropic().BadRequestError as e:
                     # 个别兼容端点不认 cache_control: 报错文本提到 cache 时剥掉
                     # 断点重建一次并本实例禁用; 其余 400 是真实请求错误,
                     # 维持"立即抛出不重试"的既有语义。
@@ -1005,7 +1042,7 @@ class ClaudeApiClient(ApiClient):
         msg = self.raw_client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
-            system="\n\n".join(system) if system else anthropic.NOT_GIVEN,
+            system="\n\n".join(system) if system else _anthropic().NOT_GIVEN,
             messages=[{"role": "user", "content": user}],
         )
         return "".join(
@@ -1138,9 +1175,29 @@ class OpenAIApiClient(ApiClient):
         self._base_url = base_url
         # 流式读超时/SDK 自带重试关闭, 语义与 ClaudeApiClient 一致:
         # 重试策略统一归 retry.py
-        self.raw_client = _openai_client(api_key, base_url,
-                                         timeout=_api_stream_timeout())
-        self.client = self.raw_client
+        # 惰性建立（同 ClaudeApiClient）: 只有真正走 OpenAI 协议才 import openai
+        self._raw_client = None
+        self._raw_timeout = None
+        self.client = None
+
+    def _ensure_raw_client(self):
+        if self._raw_client is None and self.client is None:
+            self._raw_client = _openai_client(
+                self._api_key, self._base_url,
+                timeout=(self._raw_timeout or _api_stream_timeout()))
+            self.client = self._raw_client
+        elif self._raw_client is None:
+            self._raw_client = self.client
+        return self._raw_client
+
+    @property
+    def raw_client(self):
+        return self._ensure_raw_client()
+
+    @raw_client.setter
+    def raw_client(self, value):
+        self._raw_client = value
+        self.client = value
 
     def configure(self,
                   base_url: str | None = None,
@@ -1157,9 +1214,9 @@ class OpenAIApiClient(ApiClient):
         if new_key != self._api_key or new_url != self._base_url:
             self._api_key = new_key
             self._base_url = new_url
-            self.raw_client = _openai_client(new_key, new_url or None,
-                                             timeout=_api_stream_timeout())
-            self.client = self.raw_client
+            self._raw_client = None
+            self._raw_timeout = None
+            self.client = None
 
     def reset_to(self, api_key: str, model: str, base_url: str | None = None,
                  on_event: Optional[WireObserver] = None) -> None:
@@ -1169,8 +1226,9 @@ class OpenAIApiClient(ApiClient):
         self.model = model
         if on_event is not None:
             self._on_event = on_event
-        self.raw_client = _openai_client(api_key, base_url, timeout=300.0)
-        self.client = self.raw_client
+        self._raw_client = None
+        self._raw_timeout = 300.0
+        self.client = None
 
     @property
     def api_key(self) -> str:
@@ -1188,13 +1246,13 @@ class OpenAIApiClient(ApiClient):
     @staticmethod
     def _map_to_retry_error(e: Exception) -> Optional[RetryApiError]:
         """openai SDK 异常 → retry.ApiError（分类与 anthropic 版平行）。"""
-        if isinstance(e, openai.AuthenticationError):
+        if isinstance(e, _openai().AuthenticationError):
             return RetryAuthError(str(e))
-        if isinstance(e, openai.RateLimitError):
+        if isinstance(e, _openai().RateLimitError):
             return RetryHttpApiError(429, str(e))
-        if isinstance(e, openai.APIConnectionError):   # 含 APITimeoutError
+        if isinstance(e, _openai().APIConnectionError):   # 含 APITimeoutError
             return RetryConnectionError(str(e))
-        if isinstance(e, openai.APIStatusError):
+        if isinstance(e, _openai().APIStatusError):
             return RetryHttpApiError(e.status_code, str(e))
         return None
 
@@ -1243,6 +1301,7 @@ class OpenAIApiClient(ApiClient):
         映射 reasoning_effort 下发。
         model 可选参数: None = 用实例默认（多会话按轮携带, 与 anthropic 版对齐）。
         """
+        self._ensure_raw_client()
         events: List[AssistantEvent] = []
         wire = on_event
         if wire is None and self._on_event_provider is not None:
@@ -1278,7 +1337,7 @@ class OpenAIApiClient(ApiClient):
                 raise StreamInterrupted()
             try:
                 return self.client.chat.completions.create(**kwargs)
-            except openai.BadRequestError as e:
+            except _openai().BadRequestError as e:
                 # 个别兼容端点不认 reasoning_effort: 带 400 即剥参重建一次
                 # 并本实例禁用。不按错误文本过滤（"Extra inputs are not
                 # permitted" 这类报错不点名参数）; 其余 400 是真实请求错误,

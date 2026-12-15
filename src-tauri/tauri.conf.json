@@ -28,7 +28,7 @@
     ],
     "createUpdaterArtifacts": true,
     "resources": {
-      "server/aulos-server.exe": "resources/server/aulos-server.exe",
+      "server": "resources/server",
       "icons/icon.ico": "resources/app-icon.ico",
       "pets": "pets",
       "WebView2Loader.dll": "WebView2Loader.dll"

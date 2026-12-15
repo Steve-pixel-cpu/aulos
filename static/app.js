@@ -44,6 +44,8 @@ const state = {
   runs: {},                 // sessionId → 运行态（多会话并行: 各自 WS/流式指针/审批）
   llmStatus: { ok: null, detail: "" },  // 后端↔大模型服务连通态（llm_status 事件/建连快照更新）
   fulltext: null,           // 全文搜索态: { query, hits, pending, seq }（null = 无）
+  browserStatus: null,      // 浏览器工具运行时状态（设置页「行为」分区）
+  browserJobKind: null,     // 最近一次任务: playwright | chromium | uninstall（决定完成提示）
 };
 
 /* 一个会话的运行态。多会话并行的核心: 每个会话有自己的 WebSocket、
@@ -2103,7 +2105,10 @@ window.applyLanguageHot = function (v) {
   try { renderDraftChrome(); renderSugChips(); renderWsChip(); } catch (e) {}
   try { if (typeof renderQueueCards === "function") renderQueueCards(); } catch (e) {}
   try { renderSessionList(); } catch (e) {}
-  try { syncBrowserVisibilityControls(); renderUtilityStatus(); renderWorkerStatus(); } catch (e) {}
+  try {
+    syncBrowserVisibilityControls(); renderUtilityStatus(); renderWorkerStatus();
+    if (state.browserStatus) renderBrowserStatus(state.browserStatus);
+  } catch (e) {}
   try { if (typeof renderProviderSettings === "function") renderProviderSettings(); } catch (e) {}
   try { if (typeof renderMcpSettings === "function") renderMcpSettings(); } catch (e) {}
   try { if (typeof window.__mmRebuild === "function") window.__mmRebuild(); } catch (e) {}
@@ -2789,6 +2794,174 @@ function syncBrowserVisibilityControls() {
   });
 }
 
+/* ---------- 设置 → 行为: 浏览器工具运行时（状态 + 一键安装） ----------
+ * 默认包不带 playwright（driver 约 90MB）。状态里区分: 运行时是否可用 /
+ * 自带 Chromium 是否下载 / 本机是否装了 Chrome、Edge。安装走后台线程,
+ * 这里轮询 /api/browser/status 更新进度。 */
+let _browserStatusPoll = null;
+
+function browserChannelName(ch) {
+  if (ch === "msedge") return "Edge";
+  if (ch === "chrome") return "Chrome";
+  if (ch === "chromium") return "Chromium";
+  return ch || "";
+}
+
+function browserInstallKind(st) {
+  if (!st || !st.available) return "playwright";
+  if (!st.chromium_installed && !(st.local_channels || []).length) return "chromium";
+  return null;
+}
+
+function renderBrowserStatus(st) {
+  const text = $("browser-status-text");
+  const btn = $("btn-browser-install");
+  const label = $("browser-install-label");
+  const un = $("btn-browser-uninstall");
+  const unLabel = $("browser-uninstall-label");
+  if (!text || !btn || !label) return;
+  if (!st) {   // 请求失败: 保持初始文案, 不误报"未安装"、也不放开按钮
+    btn.disabled = true;
+    if (un) un.hidden = true;
+    return;
+  }
+  state.browserStatus = st;
+  const job = st.job || {};
+  const busy = !!job.kind;
+  const uninstalling = job.kind === "uninstall";
+  const kind = browserInstallKind(st);
+  const canUninstall = !!st.runtime_installed;
+
+  if (un) {
+    // 安装中不显示卸载; 卸载中就由它承载"卸载中…"
+    un.hidden = !canUninstall || (busy && !uninstalling);
+    un.disabled = busy;
+    if (unLabel) unLabel.textContent = uninstalling ? t("index.t226") : t("index.t224");
+  }
+
+  if (busy) {
+    btn.hidden = uninstalling;
+    btn.disabled = true;
+    label.textContent = t("index.t218");
+    const pct = job.percent != null ? " " + job.percent + "%" : "";
+    text.textContent = (uninstalling ? t("index.t226")
+      : job.phase === "downloading" && job.detail
+        ? t("index.t223", { p0: job.detail }) : t("index.t218")) + pct;
+    return;
+  }
+  btn.hidden = false;
+  btn.disabled = false;
+  if (!kind) {
+    // 就绪: 收起安装按钮, 只显示实际使用的来源
+    btn.hidden = true;
+    const local = st.chromium_installed ? null : (st.local_channels || [])[0];
+    text.textContent = local
+      ? t("index.t219", { p0: browserChannelName(local) })
+      : t("index.t220");
+    return;
+  }
+  label.textContent = kind === "chromium" ? t("index.t217") : t("index.t216");
+  const base = kind === "chromium" ? t("index.t222") : t("index.t221");
+  text.textContent = (job.phase === "error" && job.error)
+    ? base + " (" + job.error + ")" : base;
+}
+
+async function fetchBrowserStatus() {
+  try {
+    const r = await fetch("/api/browser/status");
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function loadBrowserStatus() {
+  const st = await fetchBrowserStatus();
+  renderBrowserStatus(st);
+  // 刷新/重开设置页时若任务还在跑, 接着轮询（否则进度会停在快照上）
+  if (st && st.job && st.job.kind) pollBrowserStatus(st.job.kind);
+}
+
+function pollBrowserStatus(kind) {
+  if (kind) state.browserJobKind = kind;
+  if (_browserStatusPoll) return;
+  const step = async () => {
+    _browserStatusPoll = null;
+    const st = await fetchBrowserStatus();
+    if (!st) return;
+    renderBrowserStatus(st);
+    if (st.job && st.job.kind) {
+      state.browserJobKind = st.job.kind;
+      _browserStatusPoll = setTimeout(step, 700);
+      return;
+    }
+    const done = state.browserJobKind;
+    if (st.job && st.job.phase === "error") {
+      toast(t(done === "uninstall" ? "app.178" : "app.174") + (st.job.error || ""));
+    } else if (done === "uninstall") {
+      toast(t("app.177"));
+    } else {
+      toast(t(done === "chromium" ? "app.176" : "app.173"));
+    }
+  };
+  _browserStatusPoll = setTimeout(step, 400);
+}
+
+{
+  const btn = $("btn-browser-install");
+  if (btn) {
+    btn.addEventListener("click", async () => {
+      const kind = browserInstallKind(state.browserStatus) || "playwright";
+      state.browserJobKind = kind;
+      btn.disabled = true;
+      try {
+        const url = kind === "chromium"
+          ? "/api/browser/install-chromium" : "/api/browser/install";
+        const r = await fetch(url, { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.174") + (err.detail || r.status));
+          btn.disabled = false;
+          return;
+        }
+        const body = await r.json().catch(() => ({}));
+        if (body.status) renderBrowserStatus(body.status);
+        pollBrowserStatus(kind);
+      } catch (e) {
+        toast(t("app.174") + e.message);
+        btn.disabled = false;
+      }
+    });
+  }
+
+  const un = $("btn-browser-uninstall");
+  if (un) {
+    un.addEventListener("click", async () => {
+      const ok = await confirmDialog(t("index.t225"), {
+        okText: t("index.t224"), danger: true,
+      });
+      if (!ok) return;
+      state.browserJobKind = "uninstall";
+      un.disabled = true;
+      try {
+        const r = await fetch("/api/browser/uninstall", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.178") + (err.detail || r.status));
+          un.disabled = false;
+          return;
+        }
+        const body = await r.json().catch(() => ({}));
+        if (body.status) renderBrowserStatus(body.status);
+        pollBrowserStatus("uninstall");
+      } catch (e) {
+        toast(t("app.178") + e.message);
+        un.disabled = false;
+      }
+    });
+  }
+}
 /* ---------- 设置 → 模型: 辅助模型（utilityProvider） ----------
  * 压缩摘要/会话记忆摘要/自动命名等"整理型"调用专用。独立端点读写原始
  * 设置（不含供应商 key），保存后服务端即时重建 utility client。

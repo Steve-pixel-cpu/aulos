@@ -49,12 +49,14 @@ for _gst_var in ("GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0",
     _os_env.environ.pop(_gst_var, None)
 
 import base64
+import errno
 import json
 import os
 import platform
 import queue
 import re
 import secrets
+import select
 import shutil
 import subprocess
 import sys
@@ -71,8 +73,6 @@ from typing import Callable, Optional
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-
-import anthropic
 
 from aulos.api_client import (
     ClaudeApiClient,
@@ -2596,6 +2596,7 @@ from aulos.web.server_music import (  # noqa: E402  _music_call/_library_call �
 import aulos.web.server_bilibili  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_stats  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_settings  # noqa: E402,F401  import 即挂路由
+import aulos.web.server_browser  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_policy  # noqa: E402,F401  import 即挂路由
 
 # --- re-export 拆分域的全部共享名: 既有 `from server import X` 调用点
@@ -2611,6 +2612,10 @@ from aulos.web.server_settings import (  # noqa: E402,F401  re-export
     api_get_providers, api_get_utility_provider, api_save_utility_provider,
     api_get_worker_provider, api_save_worker_provider,
     api_save_providers, api_open_config,
+)
+from aulos.web.server_browser import (  # noqa: E402,F401  re-export
+    api_browser_status, api_browser_install, api_browser_install_chromium,
+    api_browser_uninstall,
 )
 from aulos.web.server_policy import (  # noqa: E402,F401  re-export
     _apply_allowlist_to_runtimes, _workspace_roots_for,
@@ -2941,9 +2946,27 @@ def main() -> int:
         threading.Thread(target=_watch_parent, args=(ppid,), daemon=True).start()
 
     def _port_free(p: int) -> bool:
-        # connect_ex 探测: 已有进程监听时返回 0
+        # 非阻塞 connect + 150ms 封顶探测。阻塞 connect_ex 在部分 Windows
+        # 防火墙/杀软环境下对"无人监听的本地端口"要等 2s 才返回（实测
+        # 2.04s, 占启动时间一半）。本地监听者一定能在 150ms 内完成握手:
+        # 可写即已连接(占用), 超时或立即失败(拒绝/不可达)都视为空闲。
+        # 与随后的 uvicorn 绑定之间仍有极小竞态窗口——原实现相同。
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            return s.connect_ex(("127.0.0.1", p)) != 0
+            s.setblocking(False)
+            err = s.connect_ex(("127.0.0.1", p))
+            if err == 0:
+                return False
+            if err not in (errno.EWOULDBLOCK, errno.EINPROGRESS,
+                           getattr(errno, "WSAEWOULDBLOCK", 10035),
+                           getattr(errno, "WSAEINPROGRESS", 10036)):
+                return True
+            try:
+                _, writable, _ = select.select([], [s], [], 0.15)
+            except OSError:
+                return True
+            if not writable:
+                return True
+            return s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0
 
     # 端口被占则向后避让（基准+10 起的 10 个）: 开发态 8000 → 8010–8019
     # （与既有行为一致）, 发布版 18080 → 18090–18099。实际端口写 port 文件,
