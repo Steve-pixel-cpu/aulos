@@ -779,40 +779,48 @@ def write_tool(params: dict, workdir: Optional[str] = None) -> str:
             return refused
         existed = path.exists()
         old_text = ""
+        disk_eol = "\n"
         if existed:
             try:
                 old_text = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 old_text = None   # 二进制/不可解码旧内容: diff 不可靠, 置 None 跳过
+            # 行尾探测必须按原始字节口径: read_text 的通用换行模式会把 CRLF
+            # 归一成 LF, 在归一化文本上探测永远得 LF——write_file 曾因此把
+            # CRLF 文件整篇改写成 LF（与 edit_file 侧同一坑）。
+            try:
+                raw = path.read_bytes()
+                disk_eol = _detect_eol(raw.decode("utf-8", errors="replace"))
+            except OSError:
+                disk_eol = "\n"
+        # 内存统一 LF 口径（行数/diff/档案记账都用它）; 落盘再按磁盘主导
+        # 行尾还原, newline='' 关闭 os.linesep 自动翻译（Windows 上正是
+        # 全文件 CRLF 污染 git blame/diff 的根源）。
+        content_lf = content.replace("\r\n", "\n")
+        content_out = _to_native_eol(content_lf, disk_eol)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            # 保留磁盘文件原有行尾（新文件按 LF）: 覆盖 LF/CRLF 旧文件时写回
-            # 原主导行尾; newline='' 关闭 os.linesep 自动翻译（Windows 上
-            # 会把 LF 文件全文件改写成 CRLF, 污染 git blame/diff）。
-            disk_eol = _detect_eol(old_text) if existed and old_text is not None else "\n"
-            if disk_eol == "\r\n":
-                content = _to_native_eol(content, "\r\n")
             with open(path, 'w', encoding="utf-8", newline='') as f:
-                f.write(content)
+                f.write(content_out)
         except FileNotFoundError:
             return f'ERROR: directory not found {path}'
         except OSError as e:
             return f'ERROR: cannot write {path}: {e}'
-        # 写后档案按校验同口径记账（LF 归一化, 与 _check_write_allowed 一致;
-        # content 此刻可能是 CRLF 口径, 归一后再入账）。
-        _record_read_state(path, content.replace("\r\n", "\n"))   # 写后刷新档案
+        # 写后档案按校验同口径记账（LF 归一化, 与 _check_write_allowed 的
+        # _disk_text 一致）, 否则 CRLF 文件写完立即被判「外部改动」。
+        _record_read_state(path, content_lf)   # 写后刷新档案
 
-    new_lines = len(content.splitlines())
-    if content and not content.endswith(NL):
+    new_lines = len(content_lf.splitlines())
+    if content_lf and not content_lf.endswith(NL):
         new_lines += 1   # 末行无换行符也算一行
     summary = (f"OK: wrote to {path} ({new_lines} lines, "
                + ("updated" if existed and old_text is not None else
                   "overwritten (old content undecodable)" if existed else "new file")
                + ")")
     meta: dict = {"path": str(path), "created": not existed,
-                  "lines": new_lines, "chars": len(content)}
-    if old_text is not None and old_text != content:
-        diff = _unified_diff(old_text, content, str(path))
+                  "lines": new_lines, "chars": len(content_lf)}
+    if old_text is not None and old_text != content_lf:
+        diff = _unified_diff(old_text, content_lf, str(path))
         if diff:
             meta["diff"] = diff[:8000]
     return ToolOutput(summary).with_meta(meta)
