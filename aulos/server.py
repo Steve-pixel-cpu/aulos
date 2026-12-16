@@ -484,7 +484,8 @@ def _reconcile_orphan_agents() -> None:
         print(f"[aulos] 启动对账: {n} 个上次进程遗留的 running agent 已标记为 failed")
 
 
-app.router.add_event_handler("startup", _reconcile_orphan_agents)
+# 20261215: 不再直接挂 startup——见文件后部 _startup_maintenance（后台线程执行，
+# Application startup complete 不再等 250+ 会话文件扫盘）。
 
 
 def _subagent_event_sink(session_id: Optional[str]):
@@ -651,9 +652,29 @@ class EmittingToolRegistry(ToolRegistry):
         return result
 
 
+# MCP 连接是启动最慢的一环（用户 5 台服务器实测 ~1.3s）且只影响工具能力,
+# 不该挡首屏: 这里的 registry 先只装内置/浏览器/技能工具, MCP 由 main()
+# 在 uvicorn 起来前启动的后台线程补挂（见 _warm_mcp_tools）。测试不跑
+# main(), event 预置为已就绪, 不会卡住任何用例。
 registry = EmittingToolRegistry(build_registry(
-    runtime_config.mcp_servers(),
-    discover_skills(Path.cwd(), USER_DIR)))
+    skills=discover_skills(Path.cwd(), USER_DIR)))
+
+_mcp_ready = threading.Event()
+_mcp_ready.set()   # 默认就绪: 未触发预热（测试/CLI import）时不阻塞首轮
+
+
+def _warm_mcp_tools() -> None:
+    """后台连接 MCP 并补挂工具; 首轮若先到会等 _mcp_ready（最多 4s）。
+
+    连接失败/超时也置 event: MCP 是增强能力, 不能挡住对话。"""
+    servers = runtime_config.mcp_servers()
+    try:
+        if servers:
+            _attach_mcp_tools(registry._inner, servers)
+    except Exception as exc:
+        print(f"[aulos] MCP 后台连接跳过: {exc}", flush=True)
+    finally:
+        _mcp_ready.set()
 
 
 # ============================================================================
@@ -1043,7 +1064,7 @@ def _startup_backfill_models() -> None:
         print(f"[aulos] session model backfill skipped: {exc}", flush=True)
 
 
-app.router.add_event_handler("startup", _startup_backfill_models)
+# 20261215: 与孤儿对账一起挪到 _startup_maintenance 后台线程。
 
 
 def load_runtime_for(web_session: WebSession) -> None:
@@ -1434,6 +1455,9 @@ def _spawn_turn_thread(web_session: WebSession, text: str,
             web_session.runtime.set_cancel_check(
                 lambda: web_session.stop_requested)
         TOOL_CANCEL_CHECK.set(lambda: web_session.stop_requested)
+        # 首轮赶在 MCP 后台连接完成前: 等一小会儿让工具补挂到位（通常已
+        # 就绪）。超时则照常开跑, 本轮可能暂时没有 mcp__ 工具, 下一轮恢复。
+        _mcp_ready.wait(timeout=4.0)
         try:
             summary = web_session.runtime.run_turn(text, prompter,
                                                    attachments=attachments)
@@ -2057,7 +2081,10 @@ async def api_post_bg(request: dict):
 
 
 @app.get("/api/sessions")
-async def api_list_sessions():
+def api_list_sessions():
+    # 同步 def（不是 async def）: 冷启动首次列表要整库解析 250+ 个 JSONL
+    # （真实库 184MB ≈ 2.7s）。async def 里跑同步 IO 会卡住整个事件循环——
+    # 首屏期间 WS/静态资源/其他接口全排队; 走线程池则只占一个工作线程。
     active = _provider_cfg.get("active") or {}
 
     def _mode_name_for(sid: str, meta: dict) -> str:
@@ -2135,6 +2162,7 @@ async def api_list_sessions():
     # 按最近活跃排序: mtime=最后一条消息落盘时间为主键(启动恢复/「最新会话」
     # 语义都是最近活跃而非最新创建), id 作同秒创建的兜底; pending(mtime=0)沉底
     items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
+    store.flush_meta_cache()   # 下次启动免去 250+ 会话整文件重解析
     return {"sessions": items}
 
 
@@ -2686,21 +2714,45 @@ async def _daily_stream_prune_loop() -> None:
 
 
 def _startup_stream_prune() -> None:
-    """启动即清一轮(同步, 量小: 只对有流记录的会话重写), 并拉起每日循环。"""
-    import asyncio
+    """启动清一轮(由后台维护线程调用; 只对有流记录的会话重写)。"""
     try:
         _prune_subagent_streams_once()
     except Exception:
         pass
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(_daily_stream_prune_loop())
-    except Exception:
-        pass
 
 
-app.router.add_event_handler("startup", _startup_stream_prune)
+def _run_startup_maintenance_jobs() -> None:
+    """孤儿对账 + 模型回填 + 子代理流裁剪: 三项都是幂等、可并发的维护。
+
+    以前挂在 startup 事件里同步跑: 每个会话要整文件读 JSONL, 250 个会话
+    (约 184MB) 实测 2~3s, uvicorn 的 "Application startup complete" 一直
+    等着, 首屏白白延后。20261215 起交给后台线程, 并先等 2.5s 让
+    /api/sessions 把首屏数据读完, 避免抢磁盘。写路径已有 _append_lock 与
+    os.replace 原子替换, 与读请求并发安全。"""
+    import time
+    time.sleep(2.5)
+    for job in (_reconcile_orphan_agents, _startup_backfill_models,
+                _startup_stream_prune):
+        try:
+            job()
+        except Exception as exc:   # 维护失败不挡运行
+            print(f"[aulos] 启动维护 {job.__name__} 跳过: {exc}", flush=True)
+
+
+def _startup_maintenance() -> None:
+    import threading
+    threading.Thread(target=_run_startup_maintenance_jobs,
+                     name="aulos-startup-maintenance", daemon=True).start()
+
+
+async def _start_daily_stream_prune() -> None:
+    """每日裁剪循环留在事件循环线程: 后台线程里 get_event_loop 拿不到 loop。"""
+    import asyncio
+    asyncio.create_task(_daily_stream_prune_loop())
+
+
+app.router.add_event_handler("startup", _startup_maintenance)
+app.router.add_event_handler("startup", _start_daily_stream_prune)
 
 
 @app.get("/api/plans")
@@ -3131,6 +3183,12 @@ def main() -> int:
     port_file.write_text(str(chosen), encoding="utf-8")
     (USER_DIR / "startup-error.log").unlink(missing_ok=True)   # 启动成功: 旧原因作废
     print(f"✓ aulos 服务: http://127.0.0.1:{chosen}")
+    # MCP 连接与 uvicorn 启动并行: 首屏不再等外部服务器握手。测试/CLI
+    # 不经过 main(), _mcp_ready 保持预置就绪。
+    if runtime_config.mcp_servers():
+        _mcp_ready.clear()
+        threading.Thread(target=_warm_mcp_tools, name="aulos-mcp-warm",
+                         daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=chosen)
     return 0
 

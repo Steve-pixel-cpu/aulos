@@ -10,7 +10,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ValidationError
 
-from aulos.fsatomic import read_text_with_retry
+from aulos.fsatomic import atomic_write_text, read_text_with_retry
 from aulos.models import Message, TextContentBlock
 
 
@@ -123,7 +123,66 @@ class SessionStore:
         self._search_text_cache: dict[Path, tuple[int, int, str]] = {}
         # 会话列表元数据缓存: session_id -> ((mtime_ns, size), meta dict)。
         # 同一套失效哲学, 供 get_session_meta 单遍读盘用。
+        # 20261215: 增加磁盘持久化（首屏 /api/sessions 250+ 会话冷启动读
+        # 184MB JSONL 约 2.6s）——进程重启后 key 仍匹配的会话直接复用,
+        # 只有追加过/被重写的会话重算; mtime_ns+size 变了自然失效, 不会
+        # 与 JSONL 失同步。
         self._meta_cache: dict[str, tuple[tuple[int, int], dict]] = {}
+        self._meta_cache_path = storage_dir / ".session-meta-cache.json"
+        self._meta_cache_loaded = False
+        self._meta_cache_dirty = False
+        self._meta_cache_lock = threading.RLock()   # RLock: 载入/写入可能被同一线程重入
+
+    def _load_meta_cache(self) -> None:
+        """惰性载入持久化元数据缓存; 缺文件/损坏/版本不符一律当没有。"""
+        with self._meta_cache_lock:
+            if self._meta_cache_loaded:
+                return
+            self._meta_cache_loaded = True
+        try:
+            raw = read_text_with_retry(self._meta_cache_path)
+            data = json.loads(raw)
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or data.get("version") != 1:
+            return
+        entries = data.get("entries")
+        if not isinstance(entries, dict):
+            return
+        loaded: dict[str, tuple[tuple[int, int], dict]] = {}
+        for sid, item in entries.items():
+            try:
+                key, meta = item["key"], item["meta"]
+                if (not isinstance(key, list) or len(key) != 2
+                        or not isinstance(meta, dict)):
+                    continue
+                loaded[str(sid)] = ((int(key[0]), int(key[1])), meta)
+            except (KeyError, TypeError, ValueError):
+                continue
+        with self._meta_cache_lock:
+            # 已有条目优先（载入期间别的线程可能刚算过, 以更新者为准）
+            for sid, value in loaded.items():
+                self._meta_cache.setdefault(sid, value)
+
+    def flush_meta_cache(self) -> None:
+        """把重算过的会话元数据原子落盘（/api/sessions 结束后调用一次）。"""
+        with self._meta_cache_lock:
+            if not self._meta_cache_dirty:
+                return
+            data = {
+                "version": 1,
+                "entries": {
+                    sid: {"key": [key[0], key[1]], "meta": meta}
+                    for sid, (key, meta) in self._meta_cache.items()
+                },
+            }
+            text = json.dumps(data, ensure_ascii=False)
+            self._meta_cache_dirty = False
+        try:
+            self._meta_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self._meta_cache_path, text)
+        except OSError:
+            pass   # 缓存写失败只是下次启动慢一点, 不影响主流程
 
     def  _append_entry(self, path: Path, entry):
         """追加一条 JSONL 记录。entry 是已 dump 的 dict 或 pydantic 模型。
@@ -504,9 +563,11 @@ class SessionStore:
         except OSError:
             return empty   # 未落盘（pending 会话）/已被删除: 全默认值
         key = (st.st_mtime_ns, st.st_size)
-        cached = self._meta_cache.get(session_id)
-        if cached and cached[0] == key:
-            return dict(cached[1])
+        self._load_meta_cache()
+        with self._meta_cache_lock:
+            cached = self._meta_cache.get(session_id)
+            if cached and cached[0] == key:
+                return dict(cached[1])
         title: Optional[str] = None
         workdir: Optional[str] = None
         mode: Optional[str] = None
@@ -557,7 +618,9 @@ class SessionStore:
                 "provider_id": provider_id, "model_id": model_id,
                 "first_user_text": first_user_text, "archived": archived,
                 "pinned": pinned, "last_activity": last_activity}
-        self._meta_cache[session_id] = (key, meta)
+        with self._meta_cache_lock:
+            self._meta_cache[session_id] = (key, meta)
+            self._meta_cache_dirty = True
         return dict(meta)
 
     def _session_path(self, session_id: str) -> Path:

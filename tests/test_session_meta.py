@@ -179,3 +179,39 @@ def test_list_endpoint_pending_session(meta_client):
     item = next(i for i in r.json()["sessions"] if i["id"] == "pending-1")
     assert item["title"] == "(未命名)"
     assert item["message_count"] == 0
+
+
+def test_meta_cache_persists_across_store_instances(tmp_path, monkeypatch):
+    """20261215: 会话元数据缓存落盘, 新进程 stat 命中即可复用, 不重解析 JSONL。"""
+    store = SessionStore(tmp_path)
+    p1 = add_msg(store, "s", "user", "第一条")
+    p2 = add_msg(store, "s", "assistant", "第二条", parent=p1)
+    store.set_title("s", "持久标题")
+    first = store.get_session_meta("s")
+    assert first["count"] == 2
+    store.flush_meta_cache()
+    assert (tmp_path / ".session-meta-cache.json").exists()
+
+    store2 = SessionStore(tmp_path)
+    calls = {"n": 0}
+    real = store2._read_entries
+    def counting(path):
+        calls["n"] += 1
+        return real(path)
+    monkeypatch.setattr(store2, "_read_entries", counting)
+    cached = store2.get_session_meta("s")
+    assert calls["n"] == 0, "持久缓存命中时不得重读 JSONL"
+    assert cached["title"] == "持久标题"
+    assert cached["count"] == 2
+
+    # 追加后 (mtime_ns, size) 变化 → 必须重算, 不能吃旧缓存
+    add_msg(store2, "s", "user", "第三条", parent=p2)
+    assert store2.get_session_meta("s")["count"] == 3
+    assert calls["n"] >= 1
+
+
+def test_meta_cache_corrupt_file_is_ignored(tmp_path):
+    store = SessionStore(tmp_path)
+    add_msg(store, "s", "user", "hi")
+    (tmp_path / ".session-meta-cache.json").write_text("{not json", encoding="utf-8")
+    assert SessionStore(tmp_path).get_session_meta("s")["count"] == 1

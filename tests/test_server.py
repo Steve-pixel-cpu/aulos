@@ -642,8 +642,22 @@ def test_startup_reconciles_orphan_agents(monkeypatch):
     server._reconcile_orphan_agents()
 
     assert calls == [1]
-    # 处理函数确实挂在 startup 事件上（TestClient 不进 lifespan, 测试不触发它）
-    assert server._reconcile_orphan_agents in server.app.router.on_startup
+    # 20261215: 三项启动维护统一挂到 _startup_maintenance（后台线程，先等
+    # 首屏数据）; TestClient 不进 lifespan，测试不触发它。
+    assert server._startup_maintenance in server.app.router.on_startup
+
+
+def test_startup_maintenance_runs_three_jobs_in_order(monkeypatch):
+    """启动维护按 对账 → 回填 → 流裁剪 顺序执行, 单个失败不影响后续。"""
+    calls = []
+    monkeypatch.setattr(server, "_reconcile_orphan_agents", lambda: calls.append("reconcile"))
+    monkeypatch.setattr(server, "_startup_backfill_models", lambda: calls.append("backfill"))
+    monkeypatch.setattr(server, "_startup_stream_prune", lambda: calls.append("prune"))
+    monkeypatch.setattr(server.time, "sleep", lambda _s: None)
+
+    server._run_startup_maintenance_jobs()
+
+    assert calls == ["reconcile", "backfill", "prune"]
 
 
 # ------------------------------------------------------------

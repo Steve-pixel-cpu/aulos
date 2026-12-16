@@ -278,37 +278,9 @@
     to   { opacity: 1; transform: none; }
   }
 
-  /* 流光进度条: 3px 精密圆角槽, 无彩色溢出阴影 */
-  .boot-progress {
-    position: relative;
-    width: 216px; height: 3px; border-radius: 999px;
-    background: color-mix(in srgb, var(--accent, #6aa6ff) 14%, rgba(128, 134, 150, .16));
-    overflow: hidden;
-    animation: fade-up .6s ease .52s both;
-  }
-  .boot-progress i {
-    position: relative;
-    display: block; height: 100%; width: 0%;
-    border-radius: inherit;
-    background: var(--accent, #6aa6ff);
-    transition: width .38s cubic-bezier(.28, 1, .38, 1);
-    overflow: hidden;
-  }
-  .boot-progress i::after {
-    content: "";
-    position: absolute; inset: 0;
-    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, .52) 50%, transparent 100%);
-    transform: translateX(-100%);
-    animation: bar-shimmer 1.8s ease-in-out infinite;
-  }
-  @keyframes bar-shimmer {
-    0%   { transform: translateX(-100%); }
-    100% { transform: translateX(220%); }
-  }
-
   /* 减弱动态效果: 回退极简 spinner（系统辅助功能偏好优先于用户开关） */
   @media (prefers-reduced-motion: reduce) {
-    .boot-wrap, .boot-progress { display: none; }
+    .boot-wrap { display: none; }
   }
 
   /* 自定义开机动画视频: 全屏 cover 静音垫底, 播完由脚本导航 */
@@ -412,7 +384,6 @@
         <div class="boot-step" id="boot-step" data-step="0"></div>
       </div>
     </div>
-    <div class="boot-progress" aria-hidden="true"><i id="boot-bar"></i></div>
   </div>
 
   <div class="spin" style="display:none"></div>
@@ -511,26 +482,6 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   tick();
   setInterval(tick, 400);
-
-  /* 进度条: 3s 平滑推进至 82%, 随后按减速曲线逼近 90%; __aulosReady 到达时冲满 100% */
-  const bar = document.getElementById("boot-bar");
-  if (bar) {
-    let p = 0;
-    const tStart = Date.now();
-    const tickBar = () => {
-      const s = (Date.now() - tStart) / 1000;
-      const target = s < 3 ? 82 * (s / 3) : 82 + 8 * (1 - Math.exp(-(s - 3) / 6));
-      p = Math.min(target, 90);
-      bar.style.width = p.toFixed(1) + "%";
-    };
-    tickBar();
-    setInterval(tickBar, 260);
-    const prevReady = window.__aulosReady;
-    window.__aulosReady = (url) => {
-      bar.style.width = "100%";
-      if (prevReady) prevReady(url);
-    };
-  }
 })();
 </script>
 <script>
@@ -551,10 +502,6 @@ document.addEventListener("DOMContentLoaded", () => {
   window.__aulosReady = (appUrl) => {
     if (!vid.src || vid.paused || vid.ended) go(appUrl);
     else window.__aulosPendingUrl = appUrl;
-    if (window.__aulosPendingUrl) {
-      const bar = document.getElementById("boot-bar");
-      if (bar) bar.style.width = "100%";
-    }
   };
   setTimeout(() => go(window.__aulosPendingUrl), 20000);
   const tryLoad = (ext) => {
