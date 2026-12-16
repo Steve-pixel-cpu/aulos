@@ -253,8 +253,9 @@ def test_stream_kwargs_system_and_tools():
 
 
 def test_stream_kwargs_reasoning_effort_mapping():
-    """thinking 档位映射 reasoning_effort: 默认/按轮覆盖都生效; max 无对应
-    档位映射成 high（端点缺省多为 medium, 保住"最大思考"语义）。"""
+    """thinking 档位映射 reasoning_effort: 默认/按轮覆盖都生效; max 尽映射
+    xhigh（GPT-6 Astra 系支持的最高档; 端点不认 xhigh 时 400 剥参回退走
+    模型默认, 语义仍为"最大思考"——旧映射 max→high 是白白封顶）。"""
     c = _client()   # 实例默认 high
     captured = {}
     def fake_create(**kw):
@@ -271,7 +272,7 @@ def test_stream_kwargs_reasoning_effort_mapping():
 
     c.stream(system_prompt=[], messages=[Message.user_text("hi")],
              thinking_level="max")
-    assert captured["reasoning_effort"] == "high"
+    assert captured["reasoning_effort"] == "xhigh"
 
 
 def _bad_request(message: str) -> openai.BadRequestError:

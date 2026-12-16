@@ -268,11 +268,45 @@ THINKING_LEVEL_TO_BUDGET = {
 # 跟随; DeepSeek/Qwen 等不认的端点报 400 时剥参重试一次并本实例禁用,
 # 见 OpenAIApiClient.stream 的降级分支）。"max" 无对应档位: OpenAI 最高
 # 就是 high, 且端点缺省多为 medium, 映射成 high 才保住"最大思考"语义。
+# 单轮输出上限缺省。settings maxOutputTokens 未配置时的历史值。
+DEFAULT_MAX_OUTPUT_TOKENS = 32768
+
+# OpenAI 新系推理模型（gpt-5/6 系、o 系）只认 max_completion_tokens,
+# 老模型/多数兼容中转只认 max_tokens。按模型名前缀选参, 400 自动回退
+# （见 _open_stream 的剥参降级, 与 reasoning_effort 同一模式）。
+_COMPLETION_TOKENS_MODEL_PREFIXES = (
+    "gpt-5", "gpt-6", "o1", "o3", "o4", "chatgpt",
+)
+
+
+def _uses_max_completion_tokens(model: str) -> bool:
+    m = (model or "").lower()
+    return m.startswith(_COMPLETION_TOKENS_MODEL_PREFIXES)
+
+
+def _map_token_param_fallback(client, kwargs: dict, exc: Exception) -> Optional[dict]:
+    """token 参数名 400 时换名重建 kwargs（max_tokens ↔ max_completion_tokens）。
+    不可换（无 pending 记录/参数已不在）返回 None。供 _open_stream 与测试复用。"""
+    token_param = getattr(client, "_pending_token_param", None)
+    if not token_param or token_param not in kwargs:
+        return None
+    other = ("max_tokens" if token_param == "max_completion_tokens"
+             else "max_completion_tokens")
+    rebuilt = dict(kwargs)
+    rebuilt[other] = rebuilt.pop(token_param)
+    client._pending_token_param = other   # 每实例只回退一次: 固定换名
+    return rebuilt
+
+
 THINKING_LEVEL_TO_REASONING_EFFORT = {
     "low": "low",
     "medium": "medium",
     "high": "high",
-    "max": "high",
+    # xhigh: GPT-6 Astra 系支持的最高档（LiteLLM Day-0 文档确认）。
+    # max（aulos 内部最高档语义）尽映射 xhigh: 端点不认时 400 剥参回退
+    # 到不带 reasoning_effort 走模型默认, 不会比旧映射（max→high）差
+    # ——旧映射对 Astra 用户是白白封顶。
+    "max": "xhigh",
 }
 
 # --- prompt caching ---
@@ -629,6 +663,7 @@ class ClaudeApiClient(ApiClient):
                  emit_output: bool = True,
                  thinking_level: str = "high",
                  base_url: str | None = None,
+                 max_output_tokens: int | None = None,
                  on_retry: Optional[Callable[[int, int, float, RetryApiError], None]] = None,
                  should_stop_provider: Optional[Callable[[], bool]] = None,
                  on_event_provider: Optional[Callable[[], Optional[WireObserver]]] = None):
@@ -643,6 +678,10 @@ class ClaudeApiClient(ApiClient):
         self.tools = tools or []
         self.emit_output = emit_output
         self.thinking_level = thinking_level
+        # 单轮输出上限（settings maxOutputTokens; None = 32768 历史默认）
+        self.max_output_tokens = (max_output_tokens
+                                  if max_output_tokens and max_output_tokens > 0
+                                  else DEFAULT_MAX_OUTPUT_TOKENS)
         # prompt caching 开关: 端点对 cache_control 报"cache 相关 400"时降级
         # 关闭并本实例不再附加（见 stream() 里 _open_stream 的兜底分支）。
         self._cache_control_ok = True
@@ -755,7 +794,7 @@ class ClaudeApiClient(ApiClient):
         kwargs: dict = {
             "model": model if model is not None else self.model,
             "messages": converted_messages,
-            "max_tokens": 32768,
+            "max_tokens": self.max_output_tokens,
         }
         if system_blocks:
             kwargs["system"] = system_blocks
@@ -1156,6 +1195,7 @@ class OpenAIApiClient(ApiClient):
                  emit_output: bool = True,
                  thinking_level: str = "high",
                  base_url: str | None = None,
+                 max_output_tokens: int | None = None,
                  on_retry: Optional[Callable[[int, int, float, RetryApiError], None]] = None,
                  should_stop_provider: Optional[Callable[[], bool]] = None,
                  on_event_provider: Optional[Callable[[], Optional[WireObserver]]] = None):
@@ -1171,6 +1211,13 @@ class OpenAIApiClient(ApiClient):
         self.tools = tools or []
         self.emit_output = emit_output
         self.thinking_level = thinking_level
+        # 单轮输出上限（settings maxOutputTokens; None = 32768 历史默认）。
+        # 参数名按模型年代在 _build_kwargs 里选: 新系 gpt-5/6、o 系用
+        # max_completion_tokens, 其余 max_tokens; 端点不认时 400 换名回退。
+        self.max_output_tokens = (max_output_tokens
+                                  if max_output_tokens and max_output_tokens > 0
+                                  else DEFAULT_MAX_OUTPUT_TOKENS)
+        self._pending_token_param = None
         self._api_key = api_key
         self._base_url = base_url
         # 流式读超时/SDK 自带重试关闭, 语义与 ClaudeApiClient 一致:
@@ -1264,13 +1311,21 @@ class OpenAIApiClient(ApiClient):
         前缀缓存）; thinking 档位映射 reasoning_effort（端点不认时 400 剥参
         降级, 见 stream() 的 _open_stream）。
         model 覆盖: None = 用实例默认（多会话共用 client 时按轮携带）。"""
+        model = model if model is not None else self.model
+        # 新系推理模型（gpt-5/6、o 系）只认 max_completion_tokens, 老模型/
+        # 兼容中转只认 max_tokens。选错参数名端点报 400 → _open_stream
+        # 剥参换名重建一次（与 reasoning_effort 剥参同一模式）。
+        use_mct = _uses_max_completion_tokens(model)
         kwargs: dict = {
-            "model": model if model is not None else self.model,
+            "model": model,
             "messages": converted_messages,
-            "max_tokens": 32768,
+            "max_completion_tokens" if use_mct else "max_tokens":
+                self.max_output_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        self._pending_token_param = ("max_completion_tokens" if use_mct
+                                     else "max_tokens")
         if system_prompt:
             kwargs["messages"] = [
                 {"role": "system", "content": "\n\n".join(system_prompt)}
@@ -1332,6 +1387,7 @@ class OpenAIApiClient(ApiClient):
                 wire(ev)
 
         def _open_stream():
+            nonlocal kwargs   # 400 换名回退时整体替换（_map_token_param_fallback）
             if (self._should_stop_provider is not None
                     and self._should_stop_provider()):
                 raise StreamInterrupted()
@@ -1347,6 +1403,19 @@ class OpenAIApiClient(ApiClient):
                 if self._reasoning_effort_ok and "reasoning_effort" in kwargs:
                     self._reasoning_effort_ok = False
                     kwargs.pop("reasoning_effort")
+                    try:
+                        return self.client.chat.completions.create(**kwargs)
+                    except Exception as e2:
+                        retry_err = self._map_to_retry_error(e2)
+                        if retry_err is None:
+                            raise
+                        raise retry_err from e2
+                # max_tokens/max_completion_tokens 参数名不认: 换名重建一次。
+                # 只发生在模型名前缀误判（如中转把新模型挂旧名）时, 成功后
+                # 本实例固定用另一名（_map_token_param_fallback 内记账）。
+                rebuilt = _map_token_param_fallback(self, kwargs, e)
+                if rebuilt is not None:
+                    kwargs = rebuilt
                     try:
                         return self.client.chat.completions.create(**kwargs)
                     except Exception as e2:
@@ -1489,6 +1558,7 @@ def make_api_client(protocol: str, *, api_key: str, model: str,
                     emit_output: bool = True,
                     thinking_level: str = "high",
                     base_url: str | None = None,
+                    max_output_tokens: int | None = None,
                     on_retry: Optional[Callable[[int, int, float, RetryApiError], None]] = None,
                     should_stop_provider: Optional[Callable[[], bool]] = None,
                     on_event_provider: Optional[Callable[[], Optional[WireObserver]]] = None) -> ApiClient:
@@ -1497,6 +1567,7 @@ def make_api_client(protocol: str, *, api_key: str, model: str,
     cls = OpenAIApiClient if p == "openai" else ClaudeApiClient
     return cls(api_key=api_key, model=model, tools=tools,
                emit_output=emit_output, thinking_level=thinking_level,
-               base_url=base_url, on_retry=on_retry,
+               base_url=base_url, max_output_tokens=max_output_tokens,
+               on_retry=on_retry,
                should_stop_provider=should_stop_provider,
                on_event_provider=on_event_provider)

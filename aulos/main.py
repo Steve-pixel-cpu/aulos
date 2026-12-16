@@ -1538,6 +1538,7 @@ def _assemble(session_store: SessionStore, session_id: str, *,
         base_url=env_base_url(),
         tools=TOOLS,
         thinking_level=runtime_config.thinking_level(),
+        max_output_tokens=runtime_config.max_output_tokens(),
         emit_output=emit_output,
     )
     runtime = build_runtime(

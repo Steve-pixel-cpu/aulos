@@ -406,6 +406,7 @@ def _api_client_for(web_session):
         model=web_session.model_id or "", base_url=base_url,
         tools=TOOLS, emit_output=False,
         thinking_level=runtime_config.thinking_level(),
+        max_output_tokens=runtime_config.max_output_tokens(),
         on_retry=_mirror_rate_limit_retry,
         should_stop_provider=_should_stop_now,
         on_event_provider=lambda: _mirror_on_event(dispatch.current_sink()),

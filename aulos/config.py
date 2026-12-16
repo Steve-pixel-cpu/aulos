@@ -207,6 +207,9 @@ class RuntimeFeatureConfig(BaseModel):
     max_iterations: int = 128
     # 模型上下文窗口（GLM-5.3 官方 1M; 第三方中转按实际窗口配）
     context_window: int = DEFAULT_CONTEXT_WINDOW
+    # 单轮请求 max_tokens（输出上限）。历史硬编码 32768; 旗舰模型输出窗口
+    # 远不止此, 长任务单轮产出被白白卡住。0/缺省 = 沿用 32768 兼容旧配置。
+    max_output_tokens: Optional[int] = None
     # auto-compact 触发阈值。必须明显低于模型真实上下文窗口（还要给
     # max_tokens 留位）, 否则永远轮不到它触发——只会等 API 报 context
     # length。未显式配置时 = context_window × COMPACT_THRESHOLD_RATIO,
@@ -319,6 +322,9 @@ class RuntimeConfig(BaseModel):
 
     def context_window(self) -> int:
         return self.feature_config.context_window
+
+    def max_output_tokens(self) -> Optional[int]:
+        return self.feature_config.max_output_tokens
 
     def max_iterations(self) -> int:
         return self.feature_config.max_iterations
@@ -455,6 +461,18 @@ class ConfigLoader:
         token_budget = (raw_budget if raw_budget is not None
                         else int(context_window * COMPACT_THRESHOLD_RATIO))
 
+        # 单轮请求输出上限（settings maxOutputTokens）: 0/缺省 = 32768 旧默认;
+        # OpenAI 新系端点对过小值也可能报错, 交由 400 降级分支兜底。
+        raw_max_out = merged.get("maxOutputTokens")
+        if raw_max_out is not None and (not isinstance(raw_max_out, int)
+                                        or isinstance(raw_max_out, bool)
+                                        or raw_max_out < 0):
+            raise ConfigError(
+                f"maxOutputTokens: expected non-negative integer, got {raw_max_out!r}",
+                kind="parse",
+            )
+        max_output_tokens = raw_max_out or None
+
         # 回合内思考自动降档与软收束提示（长回合延迟治理, 详见字段注释）
         raw_downshift = merged.get("thinkingAutoDownshift", True)
         if not isinstance(raw_downshift, bool):
@@ -548,6 +566,7 @@ class ConfigLoader:
             max_iterations=merged.get("maxIterations", 128),
             context_window=context_window,
             token_budget=token_budget,
+            max_output_tokens=max_output_tokens,
             thinking_level=raw_level.strip().lower(),
             turn_token_budget=merged.get("turnTokenBudget", 262_144),
             thinking_auto_downshift=raw_downshift,
