@@ -78,11 +78,15 @@ window.__resyncSettingsDropdowns = () => {
   }
 };
 
-/* ---------- 界面风格: 入口已移除(20261212), 只用默认主题 ----------
- * fluent/云母的 CSS 与壳桥代码保留但不再进入; 这里只负责清掉存量键
- * (开机页读同一键, 不清会残留) 并确保壳侧云母是关闭状态 */
+/* ---------- 界面风格: 手动入口已移除(20261212); xc-style 现由壁纸自动接管 ----------
+ * 检测到壁纸/动态壁纸(html data-bg="1", 静态/视频双轨都挂它) → 自动切到休眠的
+ * fluent 系统云母: data-style=fluent(Fluent 令牌+acrylic 叠加层) +
+ * data-mica=1(裸云母语言: 正文/卡片坐 DWM 材质上) + 壳 set_mica(Win11
+ * DWMWA_SYSTEMBACKDROP_TYPE)。撤掉壁纸 → 回默认主题并关云母。
+ * xc-style 同步写 "fluent-mica"/"default": 开机页(loading.html)与壳冷启动
+ * mica_pref_from_appearance 读同一偏好, 下次启动窗口一显示就有云母垫底。
+ * 触发: app.js 壁纸状态变化回调 window.__syncMica; 本文件 init 与主题切换也调 */
 const STYLE_KEY = "xc-style";
-localStorage.removeItem(STYLE_KEY);
 function tauriInvoke(cmd, payload) {
   const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
   if (!inv) return Promise.reject(new Error("no tauri"));
@@ -90,11 +94,23 @@ function tauriInvoke(cmd, payload) {
 }
 function syncMica() {
   const dark = resolvedTheme() === "dark";
-  delete document.documentElement.dataset.mica;
-  tauriInvoke("set_mica", { on: false, dark }).catch(() => {});
-  if (window.aulosSetMica) window.aulosSetMica(false).catch(() => {});
+  const de = document.documentElement;
+  const on = de.dataset.bg === "1";
+  if (on) {
+    de.dataset.style = "fluent";
+    de.dataset.mica = "1";
+    try { localStorage.setItem(STYLE_KEY, "fluent-mica"); } catch (e) {}
+  } else {
+    delete de.dataset.style;
+    delete de.dataset.mica;
+    try { localStorage.setItem(STYLE_KEY, "default"); } catch (e) {}
+  }
+  tauriInvoke("set_mica", { on, dark }).catch(() => {});
+  if (window.aulosSetMica) window.aulosSetMica(on).catch(() => {});
+  if (window.mirrorAppearance) window.mirrorAppearance();   // 有效风格镜像到 settings.json(壳冷启动读)
 }
 syncMica();
+window.__syncMica = syncMica;
 
 /* ---------- 代码高亮主题: 默认跟随深浅主题, 或指定一套预设配色 ---------- */
 const HL_KEY = "xc-hl";

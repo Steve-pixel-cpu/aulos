@@ -565,6 +565,164 @@ function decorateCode(root, streaming = false) {
   });
 }
 
+/* Markdown 内联图标(2026-12-17): 模型爱输出的彩色 emoji(🔥 ✅ 1️⃣ …)和界面
+ * 的单色线性图标语言不搭。渲染后把常见 emoji 换成同一套描边 SVG
+ * (currentColor; 仅 ok/err/warn 用语义色), 数字 keycap 变成中性数字徽标;
+ * 未收录的 emoji 退化为去饱和的 .md-emoji。跳过代码区, 幂等(替换后无 emoji 文本)。 */
+/* 图标集: Lucide (ISC) 24x24 2px 圆头描边, 与界面图标同语言;
+ * inner 内容剔除根节点属性, 由 mdEmojiNode 统一包 stroke=currentColor 的 svg */
+const MD_ICO_PATHS = {
+  check: '<path d="M20 6 9 17l-5-5" />',
+  checkCircle: '<circle cx="12" cy="12" r="11" fill="currentColor" stroke="none"/><path d="M7.2 12.4l3.2 3 6.2-6.4" fill="none" stroke="#fff" stroke-width="2.6"/>',
+  xCircle: '<circle cx="12" cy="12" r="10" /> <path d="m15 9-6 6" /> <path d="m9 9 6 6" />',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /> <path d="M12 9v4" /> <path d="M12 17h.01" />',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />',
+  zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />',
+  bulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" /> <path d="M9 18h6" /> <path d="M10 22h4" />',
+  target: '<circle cx="12" cy="12" r="10" /> <circle cx="12" cy="12" r="6" /> <circle cx="12" cy="12" r="2" />',
+  arrowUpRight: '<path d="M7 7h10v10" /> <path d="M7 17 17 7" />',
+  star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" />',
+  sparkle: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" /> <path d="M20 3v4" /> <path d="M22 5h-4" /> <path d="M4 17v2" /> <path d="M5 18H3" />',
+  pin: '<path d="M12 17v5" /> <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />',
+  edit: '<path d="M12 20h9" /> <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" />',
+  chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16" /> <path d="M18 17V9" /> <path d="M13 17V5" /> <path d="M8 17v-3" />',
+  trendingUp: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17" /> <polyline points="16 7 22 7 22 13" />',
+  trendingDown: '<polyline points="22 17 13.5 8.5 8.5 13.5 2 7" /> <polyline points="16 17 22 17 22 11" />',
+  search: '<circle cx="11" cy="11" r="8" /> <path d="m21 21-4.3-4.3" />',
+  tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />',
+  bug: '<path d="m8 2 1.88 1.88" /> <path d="M14.12 3.88 16 2" /> <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" /> <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" /> <path d="M12 20v-9" /> <path d="M6.53 9C4.6 8.8 3 7.1 3 5" /> <path d="M6 13H2" /> <path d="M3 21c0-2.1 1.7-3.9 3.8-4" /> <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" /> <path d="M22 13h-4" /> <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /> <path d="M14 2v4a2 2 0 0 0 2 2h4" /> <path d="M10 9H8" /> <path d="M16 13H8" /> <path d="M16 17H8" />',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /> <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />',
+  message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />',
+  clock: '<circle cx="12" cy="12" r="10" /> <polyline points="12 6 12 12 16 14" />',
+  calendar: '<path d="M8 2v4" /> <path d="M16 2v4" /> <rect width="18" height="18" x="3" y="4" rx="2" /> <path d="M3 10h18" />',
+  arrowRight: '<path d="M5 12h14" /> <path d="m12 5 7 7-7 7" />',
+  arrowLeft: '<path d="m12 19-7-7 7-7" /> <path d="M19 12H5" />',
+  arrowUp: '<path d="m5 12 7-7 7 7" /> <path d="M12 19V5" />',
+  arrowDown: '<path d="M12 5v14" /> <path d="m19 12-7 7-7-7" />',
+  help: '<circle cx="12" cy="12" r="10" /> <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /> <path d="M12 17h.01" />',
+  info: '<circle cx="12" cy="12" r="10" /> <path d="M12 16v-4" /> <path d="M12 8h.01" />',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0" /> <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2" /> <path d="M7 11V7a5 5 0 0 1 10 0v4" />',
+  trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" /> <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" /> <path d="M4 22h16" /> <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" /> <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" /> <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />',
+  globe: '<circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <path d="M2 12h20" />',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" />',
+  bot: '<path d="M12 8V4H8" /> <rect width="16" height="12" x="4" y="8" rx="2" /> <path d="M2 14h2" /> <path d="M20 14h2" /> <path d="M15 13v2" /> <path d="M9 13v2" />',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />',
+  rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" /> <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" /> <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" /> <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" />',
+  brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" /> <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" /> <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" /> <path d="M17.599 6.5a3 3 0 0 0 .399-1.375" /> <path d="M6.003 5.125A3 3 0 0 0 6.401 6.5" /> <path d="M3.477 10.896a4 4 0 0 1 .585-.396" /> <path d="M19.938 10.5a4 4 0 0 1 .585.396" /> <path d="M6 18a4 4 0 0 1-1.967-.516" /> <path d="M19.967 17.484A4 4 0 0 1 18 18" />',
+  compass: '<path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z" /> <circle cx="12" cy="12" r="10" />',
+  dot: '<circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/>',
+};
+const MD_EMOJI = {
+  "✅": ["checkCircle", "ok"], "☑": ["checkCircle", "ok"], "✔": ["check", "ok"],
+  "❌": ["xCircle", "err"], "✖": ["xCircle", "err"], "❎": ["xCircle", "err"],
+  "⚠": ["alert", "warn"], "❗": ["alert", "warn"], "‼": ["alert", "warn"], "💥": ["zap", "warn"],
+  "🔥": ["flame", ""],
+  "⚡": ["zap", ""],
+  "💡": ["bulb", ""],
+  "🧠": ["brain", ""],
+  "🎯": ["target", ""], "🧭": ["compass", ""],
+  "🚀": ["rocket", ""],
+  "⭐": ["star", ""], "🌟": ["star", ""], "🏆": ["trophy", ""], "🥇": ["trophy", ""], "🏅": ["trophy", ""],
+  "✨": ["sparkle", ""], "🎉": ["sparkle", ""], "🎊": ["sparkle", ""],
+  "📌": ["pin", ""], "📍": ["pin", ""],
+  "📝": ["edit", ""], "✍": ["edit", ""],
+  "📊": ["chart", ""], "📈": ["trendingUp", ""], "📉": ["trendingDown", ""],
+  "🔍": ["search", ""], "🔎": ["search", ""],
+  "🛠": ["tool", ""], "🔧": ["tool", ""], "⚙": ["tool", ""],
+  "🐛": ["bug", ""], "🪲": ["bug", ""],
+  "📁": ["folder", ""], "📂": ["folder", ""], "🗂": ["folder", ""],
+  "📄": ["file", ""], "📃": ["file", ""], "📑": ["file", ""], "📋": ["file", ""], "🧾": ["file", ""],
+  "🔗": ["link", ""], "📎": ["link", ""],
+  "💬": ["message", ""], "💭": ["message", ""], "📢": ["message", ""],
+  "⏰": ["clock", ""], "⏳": ["clock", ""], "⏱": ["clock", ""],
+  "📅": ["calendar", ""], "📆": ["calendar", ""], "🗓": ["calendar", ""],
+  "👉": ["arrowRight", ""], "➡": ["arrowRight", ""],
+  "👈": ["arrowLeft", ""], "⬅": ["arrowLeft", ""],
+  "⬆": ["arrowUp", ""], "🔼": ["arrowUp", ""],
+  "⬇": ["arrowDown", ""], "🔽": ["arrowDown", ""],
+  "🔴": ["dot", "err"], "🟢": ["dot", "ok"], "🟡": ["dot", "warn"], "🟠": ["dot", "warn"],
+  "🔵": ["dot", ""], "🟣": ["dot", ""], "⚪": ["dot", ""], "⚫": ["dot", ""],
+  "❓": ["help", ""], "❔": ["help", ""], "ℹ": ["info", ""],
+  "🔔": ["bell", ""], "🔕": ["bell", ""],
+  "🔒": ["lock", ""], "🔐": ["lock", ""], "🔏": ["lock", ""], "🔓": ["lock", ""],
+  "🌐": ["globe", ""],
+  "💻": ["monitor", ""], "🖥": ["monitor", ""],
+  "🤖": ["bot", ""],
+  "🛡": ["shield", ""],
+};
+let MD_EMOJI_LOOKUP = null;
+let MD_EMOJI_RE = null;
+function mdEmojiRegex() {
+  if (MD_EMOJI_RE) return MD_EMOJI_RE;
+  MD_EMOJI_LOOKUP = {};
+  const parts = [];
+  for (const raw of Object.keys(MD_EMOJI)) {
+    const key = raw.replace(/\uFE0F/g, "");
+    if (MD_EMOJI_LOOKUP[key]) continue;
+    MD_EMOJI_LOOKUP[key] = MD_EMOJI[raw];
+    parts.push(Array.from(key).map(c =>
+      c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\uFE0F?").join(""));
+  }
+  parts.sort((a, b) => b.length - a.length);
+  MD_EMOJI_RE = new RegExp(
+    "([0-9#*])\\uFE0F?\\u20E3|" + parts.join("|") +
+    "|\\p{Emoji_Presentation}(?:\\uFE0F|\\u200D\\uFE0F?\\p{Emoji_Presentation})*", "gu");
+  return MD_EMOJI_RE;
+}
+function mdEmojiNode(doc, m) {
+  if (m[1] !== undefined) {   // keycap 序号 1️⃣ → 中性数字徽标
+    const num = doc.createElement("span");
+    num.className = "md-num";
+    num.textContent = m[1];
+    return num;
+  }
+  const raw = m[0];
+  const info = MD_EMOJI_LOOKUP && MD_EMOJI_LOOKUP[raw.replace(/\uFE0F/g, "")];
+  const span = doc.createElement("span");
+  if (info) {
+    span.className = "md-ico" + (info[1] ? " md-ico-" + info[1] : "");
+    span.setAttribute("aria-hidden", "true");
+    span.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      (MD_ICO_PATHS[info[0]] || MD_ICO_PATHS.sparkle) + '</svg>';
+    return span;
+  }
+  span.className = "md-emoji";
+  span.textContent = raw;
+  return span;
+}
+function decorateMdIcons(root) {
+  if (!root || !root.ownerDocument) return;
+  const doc = root.ownerDocument;
+  const re = mdEmojiRegex();
+  const walker = doc.createTreeWalker(root, 4, {
+    acceptNode(node) {
+      const p = node.parentElement;
+      if (!p || p.closest("pre, code, kbd, samp, script, style, .md-ico, .md-num, .md-emoji")) return 2;
+      return 1;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    if (!text) continue;
+    re.lastIndex = 0;
+    let m, last = 0, out = null;
+    while ((m = re.exec(text))) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      if (!out) out = [];
+      if (m.index > last) out.push(doc.createTextNode(text.slice(last, m.index)));
+      out.push(mdEmojiNode(doc, m));
+      last = m.index + m[0].length;
+    }
+    if (!out) continue;
+    if (last < text.length) out.push(doc.createTextNode(text.slice(last)));
+    node.replaceWith(...out);
+  }
+}
 /* 表格外包滚动容器: 宽表(时间线/对比表)不再撑破气泡, 窄表不受影响。
  * data-dec 幂等, 流式重渲染重复调用不会套双层 wrapper */
 function decorateTables(root) {
@@ -577,6 +735,7 @@ function decorateTables(root) {
     tb.replaceWith(wrap);
     wrap.appendChild(tb);
   });
+  decorateMdIcons(root);
   decorateFileRefs(root);
 }
 
@@ -627,6 +786,7 @@ const FILE_EXT_META = {
   hpp: { tag: "H+", cls: "ext-ts", lang: "cpp" },
   sql: { tag: "SQ", cls: "ext-css", lang: "sql" },
   nsh: { tag: ">_", cls: "ext-sh", lang: "plaintext" },
+  nsi: { tag: "NS", cls: "ext-md", lang: "plaintext" },
 };
 
 function parseFileTarget(raw) {
@@ -2412,6 +2572,13 @@ $("btn-add-provider").onclick = () => {
 const bgUrl = () => "/api/bg" + (bgVer ? `?v=${bgVer}` : "");
 function bgPref() { return localStorage.getItem(BG_KEY) === "1"; }
 
+/* 壁纸状态变化 → 同步自动 fluent 云母(实现居 settings-page.js 的 window.__syncMica;
+ * 模块求值序 app.js 在 settings-page 之前, 冷启动此处尚未暴露 —— 该场景由
+ * settings-page 的 init syncMica 兜底, 这里只管运行时的壁纸开关路径) */
+function syncAutoMica() {
+  if (typeof window.__syncMica === "function") window.__syncMica();
+}
+
 /* ---------- 动态壁纸（视频）: 与静态壁纸同构的双轨层 ---------- */
 const bgvUrl = () => "/api/bg-video" + (bgvVer ? `?v=${bgvVer}` : "");
 function bgvPref() { return localStorage.getItem(BGV_KEY) === "1"; }
@@ -2437,6 +2604,7 @@ function syncVideoLayer() {
     delete document.documentElement.dataset.bgv;
     // 摘 data-bg 要慎重: 静态壁纸可能还在, 交给 syncBgLayers 重算归属
     if (!(bgPref() && bgVer > 0)) delete document.documentElement.dataset.bg;
+    syncAutoMica();
     return;
   }
   // canplay 后才亮标记: 元数据/首帧未就绪时不闪黑块
@@ -2452,6 +2620,7 @@ function syncVideoLayer() {
     if (seq !== _bgvSeq) return;
     delete document.documentElement.dataset.bgv;   // 回落: 视频坏则露静态壁纸
     if (!(bgvPref() && bgvVer > 0) && !(bgPref() && bgVer > 0)) delete document.documentElement.dataset.bg;
+    syncAutoMica();
   };
   const url = bgvUrl();
   // 预取(prefetchBg)已挂同一 URL 时跳过重设: 重新 load() 会打断
@@ -2516,6 +2685,7 @@ function syncBgLayers() {
   else delete document.documentElement.dataset.bg;
   if (!on) {
     document.body.style.backgroundImage = "";
+    syncAutoMica();
     return;
   }
   const img = new Image();
@@ -2526,6 +2696,7 @@ function syncBgLayers() {
     document.body.style.backgroundPosition = "center";
   };
   img.src = bgUrl();
+  syncAutoMica();
 }
 /* 启动装载: 本地标记开启才发请求拿壁纸（版本号稍后由 /api/settings 校准,
  * 校准值若不同, loadSettings 里会再跑一遍本函数换新地址）。

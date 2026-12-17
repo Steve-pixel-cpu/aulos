@@ -474,7 +474,7 @@ function beginTurnLiveGroup(run, sid, col) {
     '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>';
   head.onclick = () => {
     const open = wrap.classList.toggle("collapsed");
-    head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
+    head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(-90deg)";
   };
   wrap.appendChild(head);
   const body = document.createElement("div");
@@ -511,7 +511,7 @@ function finalizeLiveExploreGroups(run, col) {
   if (bubbles.length && wrap.parentNode) {
     wrap.parentNode.insertBefore(bubbles[bubbles.length - 1], wrap.nextSibling);
   }
-  const left = body && body.querySelector(".tool-group, .think-row, .think-live-wrap, .msg.assistant");
+  const left = body && body.querySelector(".tool-group, .think-row, .think-live-wrap, .msg.assistant, .plan-card");
   if (!left) { wrap.remove(); return; }   // 纯聊天: 没有可折叠的过程
   const lbl = wrap.querySelector(".eg-worked-txt");
   if (lbl) lbl.textContent = fmtElapsed(Math.max(Date.now() - (wrap._t0 || Date.now()), 0));
@@ -614,10 +614,43 @@ function collapseFinishedToolGroups(col) {
 }
 
 /* Antigravity 风格探索过程折叠:
- * 对主消息列(.msg-col)内每个已结束轮次, 把最终结论气泡(.msg.assistant)之前的
- * 连续探索过程(工具分组 .tool-group / 思考行 .think-row / 过渡性助手说明 .msg.assistant)
- * 折叠为单行「已探索 N 步 · 耗时 ›」, 点开可回看完整轨迹;
- * 计划卡(.plan-card)、错误提示(.note.err)与运行中的分组始终保留在外不隐藏。 */
+ * 对主消息列(.msg-col)内每个已结束轮次, 把最终结论气泡(.msg.assistant)之外的
+ * 连续探索过程(工具分组 .tool-group / 思考行 .think-row / 过渡性助手说明 .msg.assistant /
+ * 已决议的计划卡 .plan-card)折叠为单行「已探索 N 步 · 耗时 ›」, 点开可回看完整轨迹;
+ * 错误提示(.note.err)、待批计划卡(仍挂着 .pr-choices)与运行中的分组始终保留在外不隐藏。
+ * 2026-12-17 用户反馈: 实施计划卡此前被显式跳过, 收口后永远挂在折叠组外面;
+ * 现在与其它探索节点一起收进组内(本轮已有活折叠组时补收进去, 不另起一组)。
+ * 注意计划卡在实时轮次里挂在活组外面, 收口时最后一条答复已移出组外——
+ * 它可能落在最终答复之后(DOM 序), 所以"最终答复之前"不再是折叠边界。 */
+
+/* 可折叠探索节点判定: 已决议的计划卡(.plan-card)也算——待批卡还挂着
+ * .pr-choices, 用户要就地批准/拒绝, 不能藏进折叠组。 */
+function isFoldableExploreNode(el) {
+  if (!el || !el.classList) return false;
+  if (el.id === "thinking" || el.classList.contains("explore-group")) return false;
+  if (el.classList.contains("perm-row")) return false;
+  if (el.classList.contains("note") && el.classList.contains("err")) return false;
+  if (el.classList.contains("plan-card")) return !el.querySelector(".pr-choices");
+  return el.classList.contains("tool-group") ||
+    el.classList.contains("think-row") ||
+    el.classList.contains("think-live-wrap") ||
+    (el.classList.contains("msg") && el.classList.contains("assistant"));
+}
+
+/* 把漏在折叠组外的节点补收进已有组: 两层组收进 .eg-trace, 活折叠组(单层)
+ * 收进 .eg-body。计划卡实时渲染时记了 _egAfter(出现时活组内最后一条),
+ * 按锚点插回保持时间顺序; 没记锚点(历史回放/组后新增)就追加到末尾。 */
+function foldNodeIntoExploreGroup(group, el) {
+  const trace = group.querySelector(".eg-trace");
+  const host = trace || group.querySelector(".eg-body") || group;
+  if (el.classList.contains("plan-card") && el._egAfter !== undefined) {
+    const a = el._egAfter;
+    if (a === null) { host.insertBefore(el, host.firstChild); return; }
+    if (a && a.parentNode === host) { host.insertBefore(el, a.nextSibling); return; }
+  }
+  host.appendChild(el);
+}
+
 function foldTurnExplorations(col) {
   if (!col || !col.classList || !col.classList.contains("msg-col")) return;
   const children = Array.from(col.children);
@@ -648,30 +681,37 @@ function foldTurnExplorations(col) {
         break;
       }
     }
-    if (finalIdx <= 0) continue;
-
-    // 收集最终答复之前的探索节点(跳过已折叠组/计划卡/错误横幅/忙碌转圈)
-    const foldable = [];
-    for (let i = 0; i < finalIdx; i++) {
-      const el = seg[i];
-      if (el.id === "thinking" || el.classList.contains("explore-group")) continue;
-      if (el.classList.contains("plan-card") || el.classList.contains("perm-row")) continue;
-      if (el.classList.contains("note") && el.classList.contains("err")) continue;
-      if (
-        el.classList.contains("tool-group") ||
-        el.classList.contains("think-row") ||
-        el.classList.contains("think-live-wrap") ||
-        (el.classList.contains("msg") && el.classList.contains("assistant"))
-      ) {
-        foldable.push(el);
+    // 本轮已有折叠组(活折叠组收口/已折叠过): 不再另起一组, 只把漏在组外的
+    // 探索节点补收进去——实时轮次里计划卡落在组外, 此前收口后永远挂在外面
+    const existing = seg.find(el => el.classList.contains("explore-group"));
+    if (existing) {
+      let moved = 0;
+      for (let i = 0; i < seg.length; i++) {
+        const el = seg[i];
+        if (i === finalIdx || el === existing) continue;
+        if (!isFoldableExploreNode(el)) continue;
+        foldNodeIntoExploreGroup(existing, el);
+        moved++;
       }
+      if (moved && finalIdx > 0) seg[finalIdx].classList.remove("cont");
+      continue;
+    }
+    if (finalIdx < 0) continue;
+
+    // 收集最终答复之外的探索节点(已决议计划卡一并收进; 待批卡/错误横幅/忙碌转圈跳过)。
+    // 计划卡可能落在最终答复之后(DOM 序), 也要收进来——否则又会挂在组外。
+    const foldable = [];
+    for (let i = 0; i < seg.length; i++) {
+      if (i === finalIdx) continue;
+      if (isFoldableExploreNode(seg[i])) foldable.push(seg[i]);
     }
     if (!foldable.length) continue;
 
     const toolGroups = foldable.filter(el => el.classList.contains("tool-group"));
     const midMsgs = foldable.filter(el => el.classList.contains("msg") && el.classList.contains("assistant"));
-    // 只有含工具调用或存在多步探索节点时才整体折叠(单次简短思考保持轻巧展示)
-    if (toolGroups.length === 0 && midMsgs.length === 0 && foldable.length < 2) continue;
+    const planCards = foldable.filter(el => el.classList.contains("plan-card"));
+    // 只有含工具调用/计划卡或存在多步探索节点时才整体折叠(单次简短思考保持轻巧展示)
+    if (toolGroups.length === 0 && midMsgs.length === 0 && !planCards.length && foldable.length < 2) continue;
 
     let toolCount = 0;
     let totalMs = 0;
@@ -713,7 +753,7 @@ function foldTurnExplorations(col) {
       hasDur ? fmtToolDur(wallMs) : "";
     head.onclick = () => {
       const open = wrap.classList.toggle("collapsed");
-      head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
+      head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(-90deg)";
     };
 
     // 两层折叠(参考图): body 内第一行是摘要行(.eg-sub 灰底条, 可独立折叠),
@@ -729,7 +769,7 @@ function foldTurnExplorations(col) {
     sub.querySelector(".eg-label").textContent = label;
     sub.onclick = () => {
       const open = sub.classList.toggle("collapsed");
-      sub.querySelector(".eg-sub-chev").style.transform = open ? "" : "rotate(180deg)";
+      sub.querySelector(".eg-sub-chev").style.transform = open ? "" : "rotate(-90deg)";
       trace.hidden = open;
     };
     const trace = document.createElement("div");
@@ -1986,7 +2026,7 @@ function onPermissionRequest(msg, sid) {
       live.classList.remove("collapsed");
       live._userOpen = true;
       const chev = live.querySelector(".eg-head .eg-chev");
-      if (chev) chev.style.transform = "rotate(180deg)";
+      if (chev) chev.style.transform = "rotate(-90deg)";
     }
     anchor.insertAdjacentElement("afterend", row);
   } else {
@@ -2064,6 +2104,11 @@ function renderPlanCard(msg, sid2, run) {
   card.appendChild(head);
   card.appendChild(buildPermChoices(msg.request_id, sid2, t("ws_handlers.078"), t("ws_handlers.079")));
   attachPlanCardReopen(card, planTextOf(msg.input));
+  // 收口折叠锚点: 轮次收口时计划卡要被收进本轮折叠组(.explore-group),
+  // 记下它出现时活折叠组内最后一条——补收时插在锚点之后保持时间顺序
+  // (null = 当时组内为空; 没有活组则不记, 收口按追加处理)
+  const lb = liveBodyOf(run, sid2);
+  if (lb && lb.classList.contains("eg-body")) card._egAfter = lb.lastElementChild || null;
   colOf(sid2).appendChild(card);
   if (active) scrollToBottom();
 }

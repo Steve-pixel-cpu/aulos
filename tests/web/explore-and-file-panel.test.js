@@ -394,3 +394,133 @@ test("本地化 404: 文件不存在时面板显示可读提示而非英文原�
   assert.equal(err.textContent.includes("gone.md"), true, "保留文件名");
   assert.equal(err.textContent.includes("file not found:"), false, "不直接显示英文原文");
 });
+
+
+/* 2026-12-17 用户反馈: "实施计划好像一直未折叠进去" —— 收口时 foldTurnExplorations
+ * 显式跳过 .plan-card, 轮次结束后实施计划卡永远挂在折叠组外面。现在已决议计划卡
+ * 随其它探索节点一起收进组内; 本轮已有活折叠组时补收进去, 不另起第二个组。 */
+const PLAN_PERM = (rid) => ({
+  type: "permission_request", request_id: rid, tool_name: "present_plan",
+  input: JSON.stringify({ plan: "# 计算器实现计划\n## 目标\n创建单文件网页计算器" }),
+  current_mode: "plan", required_mode: "workspace-write",
+});
+
+test("计划卡随轮次收口折叠进探索组(新建组路径)", () => {
+  const { window } = loadApp('window.__api = { get state() { return state; }, runOf };');
+  const api = window.__api;
+  const doc = window.document;
+  api.state.sessions.push({ id: "s1", title: "t" });
+  api.state.sessionId = "s1";
+  const col = window.colOf("s1");
+  col.classList.add("on");
+
+  window.addUserBubble("做个计算器", null, col);
+  const tg = doc.createElement("div");
+  tg.className = "tool-group";
+  tg.innerHTML = '<div class="tg-body"><div class="tool-row" data-tool="read_file" data-state="ok"></div></div>';
+  col.appendChild(tg);
+  window.onPermissionRequest(PLAN_PERM("perm-fold-1"), "s1");
+  window.onPermissionResolved({ request_id: "perm-fold-1", approved: true }, "s1");
+  window.addAssistantBubble("<p>已完成。</p>", "已完成。", col);
+
+  window.collapseFinishedToolGroups(col);
+
+  const groups = col.querySelectorAll(".explore-group");
+  assert.equal(groups.length, 1, "只生成一个折叠组");
+  const trace = groups[0].querySelector(".eg-trace");
+  const card = col.querySelector('.plan-card[data-req-id="perm-fold-1"]');
+  assert.ok(card, "计划卡仍在列内");
+  assert.equal(card.parentNode, trace, "计划卡收进折叠组轨迹 .eg-trace");
+  assert.ok(card.classList.contains("allowed"), "保留已批准定格态");
+  assert.equal(col.querySelectorAll(":scope > .plan-card").length, 0, "折叠组外不再挂计划卡");
+  assert.equal(trace.children.length, 2, "工具组 + 计划卡按序在轨迹内");
+  assert.equal(trace.children[1], card, "计划卡位于工具组之后(时间顺序)");
+});
+
+test("待批计划卡不折叠: 还挂着 .pr-choices, 要留在组外可当场批准/拒绝", () => {
+  const { window } = loadApp('window.__api = { get state() { return state; }, runOf };');
+  const api = window.__api;
+  api.state.sessions.push({ id: "s1", title: "t" });
+  api.state.sessionId = "s1";
+  const col = window.colOf("s1");
+  col.classList.add("on");
+  window.addUserBubble("做个计划", null, col);
+  window.onPermissionRequest(PLAN_PERM("perm-pending-fold"), "s1");
+  const card = col.querySelector('.plan-card[data-req-id="perm-pending-fold"]');
+  assert.ok(card.querySelector(".pr-choices"), "前置: 待批卡有审批按钮");
+  window.collapseFinishedToolGroups(col);
+  assert.equal(card.closest(".explore-group"), null, "待批计划卡留在折叠组外");
+});
+
+test("实时轮次计划卡: 收口后补收进活折叠组, 按锚点保持时间顺序且不另起组", () => {
+  const { window } = loadApp('window.__api = { get state() { return state; }, runOf };');
+  const api = window.__api;
+  const doc = window.document;
+  api.state.sessions.push({ id: "s1", title: "t" });
+  api.state.sessionId = "s1";
+  const run = api.runOf("s1");
+  run.busy = true;
+  const col = window.colOf("s1");
+  col.classList.add("on");
+
+  window.addUserBubble("先规划再实施", null, col);
+  const wrap = window.beginTurnLiveGroup(run, "s1", col);
+  const ebody = wrap.querySelector(".eg-body");
+  const mkTg = tool => {
+    const g = doc.createElement("div");
+    g.className = "tool-group collapsed";
+    g.innerHTML = '<div class="tg-body"><div class="tool-row" data-tool="' + tool + '" data-state="ok"></div></div>';
+    return g;
+  };
+  const tgBefore = mkTg("read_file");
+  ebody.appendChild(tgBefore);
+
+  window.onPermissionRequest(PLAN_PERM("perm-live-fold"), "s1");
+  const card = col.querySelector('.plan-card[data-req-id="perm-live-fold"]');
+  assert.equal(card.parentNode, col, "待批时计划卡在组外可见");
+
+  window.onPermissionResolved({ request_id: "perm-live-fold", approved: true }, "s1");
+  const tgAfter = mkTg("write_file");
+  ebody.appendChild(tgAfter);
+  // 真实流式: 最终答复气泡落在活组 .eg-body 里, 收口时被 finalize 移到组外
+  // (紧跟组后), 而计划卡挂在组外更后面 —— 计划卡落在最终答复之后, 此前
+  // "只收最终答复之前"的边界会把它漏在组外(2026-12-17 用户复现)
+  const finalBubble = window.addAssistantBubble("<p>实施完成。</p>", "实施完成。", ebody);
+  const finalMsg = finalBubble.closest(".msg");
+
+  window.finalizeLiveExploreGroups(run, col);
+  assert.equal(finalMsg.previousElementSibling, wrap, "前置: 最终答复已移到活组之后");
+  assert.equal(finalMsg.nextElementSibling, card, "前置: 计划卡落在最终答复之后(DOM 序)");
+  window.collapseFinishedToolGroups(col);
+
+  const groups = col.querySelectorAll(".explore-group");
+  assert.equal(groups.length, 1, "不另起第二个折叠组");
+  assert.equal(card.parentNode, ebody, "计划卡补收进活折叠组 .eg-body");
+  assert.deepEqual(Array.from(ebody.children), [tgBefore, card, tgAfter],
+    "按锚点插回: 计划之前的工具组 → 计划卡 → 之后的实施工具组");
+  assert.equal(col.querySelectorAll(":scope > .plan-card").length, 0, "组外不再挂计划卡");
+  assert.equal(finalMsg.parentNode, col, "最终答复仍留在组外");
+});
+
+test("最终答复之后才落定的计划卡: 无既有组时也收进新建折叠组, 不再挂在答复下方", () => {
+  const { window } = loadApp('window.__api = { get state() { return state; }, runOf };');
+  const api = window.__api;
+  api.state.sessions.push({ id: "s1", title: "t" });
+  api.state.sessionId = "s1";
+  const col = window.colOf("s1");
+  col.classList.add("on");
+
+  window.addUserBubble("先给结论", null, col);
+  window.addAssistantBubble("<p>结论在此。</p>", "结论在此。", col);
+  window.onPermissionRequest(PLAN_PERM("perm-trail-fold"), "s1");
+  window.onPermissionResolved({ request_id: "perm-trail-fold", approved: true }, "s1");
+  const card = col.querySelector('.plan-card[data-req-id="perm-trail-fold"]');
+
+  window.collapseFinishedToolGroups(col);
+
+  const group = col.querySelector(".explore-group");
+  assert.ok(group, "单独一张已决议计划卡也要生成折叠组");
+  assert.equal(card.parentNode, group.querySelector(".eg-trace"), "计划卡收进 .eg-trace");
+  assert.equal(col.querySelectorAll(":scope > .plan-card").length, 0, "组外不再挂计划卡");
+  assert.equal(col.querySelectorAll(":scope > .msg.assistant").length, 1, "最终答复仍在组外");
+});
