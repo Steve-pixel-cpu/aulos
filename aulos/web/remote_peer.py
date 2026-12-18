@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import time
+import urllib.parse
 from dataclasses import dataclass
 from typing import Optional
 
@@ -338,9 +339,14 @@ async def relay_ws(browser_ws, session_id: str) -> None:
     if peer is None:
         await browser_ws.close(code=1013)
         return
+    # 远端 WS 门禁只认 query token 或 cookie(浏览器 WS 无法自定义 header,
+    # 当年就这么设计的——见 server.py ws_endpoint), header 会被 403 拒掉。
+    # 中继与浏览器同通道: token 走 ?token= query。
+    url = (f"{peer.base}/ws/{session_id}"
+           + "?token=" + urllib.parse.quote(peer.token, safe=""))
     try:
-        async with _shared_session().ws_connect(
-                f"{peer.base}/ws/{session_id}", headers=_auth(peer)) as rws:
+        async with _shared_session().ws_connect(url,
+                                                headers=_auth(peer)) as rws:
 
             async def pump_local_to_remote() -> None:
                 while True:

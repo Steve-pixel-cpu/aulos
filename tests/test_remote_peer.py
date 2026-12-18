@@ -268,7 +268,8 @@ class _FakeBrowserWS:
 def test_relay_ws_echo(monkeypatch, tmp_path):
     """本地帧 → 远端回显 → 回到本地: 双向泵闭环 + token 携带。"""
     async def ws_handler(request):
-        assert request.headers.get("x-aulos-token") == "tok"
+        # 与远端 ws_endpoint 同门禁: 只认 query token(header 不认)
+        assert request.query.get("token") == "tok", "token 必须走 query"
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         async for msg in ws:
