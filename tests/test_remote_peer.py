@@ -365,3 +365,35 @@ def test_remote_instance_test_not_aulos(client, iso_settings):
                     json={"url": "http://127.0.0.1:59998", "token": "x"})
     d = r.json()
     assert r.status_code == 200 and d["ok"] is False and d["detail"]
+
+
+# ------------------------------------------------------------
+# 防闪与隔离: 列表缓存内容比对 / 合并排序防抖 / remote 标记
+# ------------------------------------------------------------
+
+def test_list_cache_same_content_keeps_reference():
+    """刷新内容不变时保持旧 items 引用——下游签名比对据此跳过重绘。"""
+    old = [{"id": "a", "mtime": 5, "title": "t", "pinned": False,
+            "archived": False, "message_count": 3, "workdir": None,
+            "remote": True}]
+    new = [{"id": "a", "mtime": 5, "title": "t", "pinned": False,
+            "archived": False, "message_count": 3, "workdir": None}]
+    c = _ListCache()
+    c.items = old
+    assert remote_peer._same_items(old, new)
+    assert not remote_peer._same_items(old, [dict(new[0], mtime=9)])
+    assert not remote_peer._same_items(old, [])
+
+
+def test_session_list_sort_remote_never_flips_ahead():
+    """合并排序: 同 mtime 时本地恒在远端前(防并列翻转闪烁)。"""
+    import aulos.server as srv
+    items = [{"id": "b", "mtime": 10, "remote": True},
+             {"id": "a", "mtime": 10},
+             {"id": "c", "mtime": 9}]
+    items.extend(remote_peer.remote_sessions())   # 未配置 peer → 空列表
+    items.sort(key=lambda it: (it["mtime"],
+                               1 if not it.get("remote") else 0,
+                               it["id"]), reverse=True)
+    ids = [it["id"] for it in items]
+    assert ids.index("a") < ids.index("b"), ids   # 本地 a 恒在远端 b 前

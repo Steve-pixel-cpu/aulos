@@ -388,6 +388,17 @@ function petTaskSidSaved() {
 
 function renderSessionList() {
   const list = $("session-list");
+  // 防闪签名: 输入(会话集+视图状态)未变化时不重建 DOM。loadSessions 的
+  // 触发点很多(轮次收口/置顶/归档/重连…), 每次都 innerHTML 全量重建会
+  // 让整列闪烁, 远端联邦条目加入后高频轮询放大了这个问题。
+  const sig = JSON.stringify([
+    state.archiveView, archiveSortMode(), state.sideTab, state.sessionId,
+    [...state.projectOrder],
+    $("search-input").value || "", state.fulltext && state.fulltext.hits || null,
+    state.sessions.map(s => [s.id, s.mtime, s.title, s.pinned, s.archived,
+                             s.workdir, s.message_count, !!s.remote])]);
+  if (sig === renderSessionList._lastSig) return;
+  renderSessionList._lastSig = sig;
   const booting = !list.dataset.booted;   // 首次渲染播一次入场动画
   if (booting) list.classList.add("boot");
   list.innerHTML = "";
@@ -417,6 +428,14 @@ function renderSessionList() {
       if (s.id !== petSid && !seen.has(s.id) && fts.hits[s.id]) sessions.push(s);
     }
   }
+  // 远程实例联邦: 远端会话抽出独立分组, 不与本地会话混排(置顶块/项目
+  // 组/时间桶都只看本地)。归档视图同样隔离。远端条目带 s.remote=true。
+  const remoteAll = sessions.filter(s => s.remote);
+  const localSessions = sessions.filter(s => !s.remote);
+  // 远端子状态: 搜索词同样过滤标题/目录; 无命中则整组隐藏
+  const remoteHits = q ? remoteAll.filter(s =>
+    (s.title || "").toLowerCase().includes(q)
+    || (s.workdir || "").toLowerCase().includes(q)) : remoteAll;
   if (q && !sessions.length && ftsActive && !Object.keys(fts.hits).length && !fts.pending) {
     const e = document.createElement("div");
     e.className = "list-empty";
@@ -551,6 +570,7 @@ function renderSessionList() {
       it.classList.add("in-project", "archived-item");
       list.appendChild(it);
     }
+    renderRemoteBlock(remoteHits);
     return;
   }
   if (state.sideTab === "group") {
@@ -560,8 +580,8 @@ function renderSessionList() {
     }
     // 置顶会话独立成块: 集中提到列表顶部「已置顶」区块,
     // 不再参与时间分组（与项目/任务视图口径一致）
-    renderPinnedBlock(sessions);
-    const rest = sessions.filter(s => !s.pinned);
+    renderPinnedBlock(localSessions);
+    const rest = localSessions.filter(s => !s.pinned);
     // 会话按时间倒序，分组标签自然按 今天→更早 顺序出现
     let bucket = -1;
     for (const s of rest) {
@@ -569,13 +589,14 @@ function renderSessionList() {
       if (b !== bucket) { bucket = b; addLabel(BUCKET_LABELS()[b]); }
       list.appendChild(makeSessionItem(s));
     }
+    renderRemoteBlock(remoteHits);
     return;
   }
 
   /* ---- 项目视图: 置顶块 + 可折叠项目组 + 任务(未选择文件夹的会话) ---- */
   /* 置顶会话先上提到顶部「已置顶」区块（项目/任务/分组三种口径一致）,
    * 再渲染项目组与任务区——它们内部不再出现置顶会话 */
-  renderPinnedBlock(sessions);
+  renderPinnedBlock(localSessions);
 
   const headRow = document.createElement("div");
   headRow.className = "list-label-row";
@@ -599,7 +620,7 @@ function renderSessionList() {
   headRow.appendChild(addBtn);
   list.appendChild(headRow);
 
-  if (!sessions.length && (q || !state.customProjects.length)) {
+  if (!localSessions.length && (q || !state.customProjects.length)) {
     const e = document.createElement("div");
     e.className = "list-empty";
     e.textContent = q ? t("sidebar.059") : t("sidebar.060");
@@ -611,7 +632,7 @@ function renderSessionList() {
   // 「暂无任务」而不是整行消失（取消置顶后会话即回到组内）。
   const groups = new Map();   // wd → 组内可见(非置顶)会话
   const groupLatest = new Map();   // wd → 组内最新会话 id(含置顶, 供组间排序)
-  for (const s of sessions) {   // sessions 按新→旧, 首见即该组最新
+  for (const s of localSessions) {   // localSessions 按新→旧, 首见即该组最新
     if (!s.workdir) continue;
     if (!groups.has(s.workdir)) groups.set(s.workdir, []);
     if (!groupLatest.has(s.workdir)) groupLatest.set(s.workdir, s.id);
@@ -730,7 +751,7 @@ function renderSessionList() {
   // 标题行可点: 折叠/展开整个区块（与项目组折叠交互一致; 搜索时强制展开）
   // 置顶的会话已上提到顶部「已置顶」区块, 不再出现在任务区
   const taskCollapsed = state.collapsedTasks && !q;
-  const loose = sessions.filter(s => !s.workdir && !s.pinned);
+  const loose = localSessions.filter(s => !s.workdir && !s.pinned);
   const taskRow = document.createElement("div");
   taskRow.className = "list-label-row" + (loose.length ? " tappable" : "")
     + (taskCollapsed ? " collapsed" : "");
@@ -793,6 +814,44 @@ function renderSessionList() {
         renderSessionList();
       }));
     }
+  }
+  /* 远程实例分组压轴: 永远在列表最底部, 与本地会话完全隔离
+   * (任务/分组/项目/归档四种视图都调, 内部无远端条目时零输出) */
+  renderRemoteBlock(remoteHits);
+}
+
+/* 远程实例联邦分组: 独立区块(标签「远程实例」+ 折叠 + 条目), 与本地
+ * 会话不混排。折叠态持久化 xc-remote-collapsed; 空组(未配联邦/远端
+ * 失联/搜索无命中)整块隐藏。条目复用 makeSessionItem(标题/相对时间/
+ * 右键菜单照常), 加 .remote-item 供样式区分与测试定位。 */
+function renderRemoteBlock(items) {
+  if (!items || !items.length) return;
+  const list = $("session-list");
+  const collapsed = localStorage.getItem("xc-remote-collapsed") === "1" && !($("search-input").value || "").trim();
+  const row = document.createElement("div");
+  row.className = "list-label-row tappable remote-group-head" + (collapsed ? " collapsed" : "");
+  row.innerHTML = t("sidebar.096")
+    + '<svg class="t-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+  row.onclick = () => {
+    localStorage.setItem("xc-remote-collapsed", collapsed ? "0" : "1");
+    renderSessionList();
+  };
+  list.appendChild(row);
+  if (collapsed) {
+    const ph = document.createElement("div");
+    ph.className = "task-collapsed-ph";
+    ph.textContent = items.length + t("sidebar.097");
+    ph.onclick = () => {
+      localStorage.setItem("xc-remote-collapsed", "0");
+      renderSessionList();
+    };
+    list.appendChild(ph);
+    return;
+  }
+  for (const s of items) {
+    const it = makeSessionItem(s);
+    it.classList.add("in-tasks", "remote-item");
+    list.appendChild(it);
   }
 }
 

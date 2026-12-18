@@ -1100,5 +1100,7 @@ window.I18N_STRINGS_EN = {
   "app.184": "Index rebuild started",
   "app.185": "Index rebuild finished",
   "sidebar.095": "No tasks yet",
+  "sidebar.096": "Remote instance",
+  "sidebar.097": " remote sessions",
 };
 })();

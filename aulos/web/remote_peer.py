@@ -130,8 +130,14 @@ class _ListCache:
             items = [it for it in (data.get("sessions") or [])
                      if isinstance(it, dict) and it.get("id")]
             for it in items:
-                it["remote"] = True   # 前端不认识的字段, 无影响; 便于排查/未来标识
-            self.items = items
+                it["remote"] = True   # 前端分组依据(s.remote); 旧前端忽略该字段
+            # 防闪: 内容比对——与缓存里现值完全一致时保持旧 items 引用不变,
+            # 下游(合并响应/前端签名比对)据此跳过无谓重绘, 远端轮询不再
+            # 引发侧栏抖动
+            if _same_items(self.items, items):
+                self.items = self.items   # 引用保持
+            else:
+                self.items = items
             self.ids = frozenset(str(it.get("id")) for it in items)
             self.fetched_at = time.monotonic()
             self.failed_at = 0.0
@@ -141,6 +147,17 @@ class _ListCache:
             if not self.failed_at:
                 self.failed_at = time.monotonic()
             log.warning("remote peer list refresh failed: %s", e)
+
+
+def _same_items(a: list, b: list) -> bool:
+    """列表内容等价(忽略 dict 顺序): id/mtime/title/pinned/archived/
+    message_count/workdir 任一变化即不等。"""
+    if len(a) != len(b):
+        return False
+    key = lambda it: (it.get("id"), it.get("mtime"), it.get("title"),
+                      it.get("pinned"), it.get("archived"),
+                      it.get("message_count"), it.get("workdir"))
+    return [key(it) for it in a] == [key(it) for it in b]
 
 
 _cache = _ListCache()

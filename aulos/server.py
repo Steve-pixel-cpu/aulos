@@ -2169,11 +2169,13 @@ def api_list_sessions():
     # 语义都是最近活跃而非最新创建), id 作同秒创建的兜底; pending(mtime=0)沉底
     items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
     # 远程实例联邦: 远端会话列表合并进同一响应(id 同为时间戳格式但两侧
-    # 实例独立生成, 撞车概率可忽略; 万一撞车本地条目在前, 语义=本地优先)。
-    # 本处理器是同步 def(线程池), 不能 await——等一小段让后台刷新落地
-    # (首屏最多 ~2s; 有缓存/远端失联时立即返回, 不拖累本地列表)
-    items.extend(remote_sessions(wait_first=True, timeout=2.0))
-    items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
+    # 实例独立生成, 撞车概率可忽略; 万一撞车本地条目在前, 语义=本地优先)
+    items.extend(remote_sessions())
+    # 防抖排序: mtime 主键不变; 同 mtime 时本地条目恒排远端之前(reverse
+    # 降序下 remote 后缀取值更大=沉后), 杜绝两侧并列条目在多次响应间翻转
+    items.sort(key=lambda item: (item["mtime"],
+                                 1 if not item.get("remote") else 0,
+                                 item["id"]), reverse=True)
     store.flush_meta_cache()   # 下次启动免去 250+ 会话整文件重解析
     return {"sessions": items}
 
