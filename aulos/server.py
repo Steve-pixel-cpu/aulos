@@ -112,6 +112,11 @@ from aulos.main import (
 )
 from aulos.mcp_client import MCP_TOOL_PREFIX, get_mcp_manager
 from aulos import retry
+
+# 远程实例联邦: 列表合并 + 会话级请求透传(历史/改题/归档/WS 等)
+from aulos.web.remote_peer import (is_remote, load_peer, proxy_request,
+                                   relay_ws, remote_sessions)
+
 from aulos.models import (
     Message,
     Session,
@@ -2163,6 +2168,12 @@ def api_list_sessions():
     # 按最近活跃排序: mtime=最后一条消息落盘时间为主键(启动恢复/「最新会话」
     # 语义都是最近活跃而非最新创建), id 作同秒创建的兜底; pending(mtime=0)沉底
     items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
+    # 远程实例联邦: 远端会话列表合并进同一响应(id 同为时间戳格式但两侧
+    # 实例独立生成, 撞车概率可忽略; 万一撞车本地条目在前, 语义=本地优先)。
+    # 本处理器是同步 def(线程池), 不能 await——等一小段让后台刷新落地
+    # (首屏最多 ~2s; 有缓存/远端失联时立即返回, 不拖累本地列表)
+    items.extend(remote_sessions(wait_first=True, timeout=2.0))
+    items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
     store.flush_meta_cache()   # 下次启动免去 250+ 会话整文件重解析
     return {"sessions": items}
 
@@ -2213,6 +2224,11 @@ async def api_create_session(payload: Optional[dict] = Body(None)):
 @app.delete("/api/sessions/{session_id}")
 async def api_delete_session(session_id: str):
     """删除会话: 删磁盘 JSONL + 清内存态。对话进行中的会话拒删。"""
+    # 远程会话: 透传删除到远端实例(本地 store 无此 id, 顺序在本地查之前)
+    if session_id not in _sessions and session_id not in _pending_sessions \
+            and await is_remote(session_id):
+        return await proxy_request("DELETE",
+                                   f"/api/sessions/{session_id}")
     web_session = _sessions.get(session_id)
     if web_session is not None and web_session.busy:
         raise HTTPException(status_code=409, detail=t("server.011"))
@@ -2292,6 +2308,10 @@ async def api_batch_archive_sessions(request: dict):
 @app.post("/api/sessions/{session_id}/archive")
 async def api_archive_session(session_id: str, request: dict):
     """归档/恢复: 追加一条 archive 记录（展示取最新）。对话中的会话拒归档。"""
+    if await is_remote(session_id):
+        return await proxy_request(
+            "POST", f"/api/sessions/{session_id}/archive",
+            json_body={"archived": request.get("archived")})
     archived = request.get("archived")
     if not isinstance(archived, bool):
         raise HTTPException(status_code=422, detail=t("server.014"))
@@ -2308,6 +2328,10 @@ async def api_archive_session(session_id: str, request: dict):
 @app.post("/api/sessions/{session_id}/pin")
 async def api_pin_session(session_id: str, request: dict):
     """置顶/取消: 追加一条 pin 记录（展示取最新）。置顶不影响对话, busy 不拒。"""
+    if await is_remote(session_id):
+        return await proxy_request(
+            "POST", f"/api/sessions/{session_id}/pin",
+            json_body={"pinned": request.get("pinned")})
     pinned = request.get("pinned")
     if not isinstance(pinned, bool):
         raise HTTPException(status_code=422, detail=t("server.052"))
@@ -2324,6 +2348,10 @@ async def api_rename_session(session_id: str, request: dict):
     title = str(request.get("title") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail=t("server.017"))
+    if await is_remote(session_id):
+        return await proxy_request(
+            "POST", f"/api/sessions/{session_id}/rename",
+            json_body={"title": title[:60]})
     title = title[:60]
     if session_id not in set(store.list_sessions()):
         raise HTTPException(status_code=404, detail=t("server.018"))
@@ -2343,6 +2371,10 @@ async def api_set_session_workdir(session_id: str, request: dict):
     会话退为"任务"。解除绑定常由"移除项目"批量调用——不删会话, 磁盘文件不动。
     未落盘的会话（pending）同样允许解绑: 记录落盘, 与首条消息共处一个 JSONL。
     """
+    if await is_remote(session_id):
+        return await proxy_request(
+            "POST", f"/api/sessions/{session_id}/workdir",
+            json_body={"workdir": request.get("workdir")})
     web_session = _sessions.get(session_id)
     if web_session is not None and web_session.busy:
         raise HTTPException(status_code=409, detail=t("server.019"))
@@ -2661,11 +2693,33 @@ async def api_search_sessions(q: str = ""):
     import anyio
 
     from aulos.search_index import search_sessions_fts
-    return await anyio.to_thread.run_sync(search_sessions_fts, store, q)
+    local_hits = await anyio.to_thread.run_sync(search_sessions_fts, store, q)
+    # 远程联邦: 远端索引在其本机, 本地查不到——把 q 透传远端按同契约合并
+    peer = load_peer()
+    if peer and q.strip():
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=6)) as s:
+                async with s.get(f"{peer.base}/api/sessions/search",
+                                 params={"q": q},
+                                 headers={"x-aulos-token": peer.token}) as r:
+                    if r.status == 200:
+                        data = await r.json()
+                        if isinstance(data, dict):
+                            for k, v in data.items():
+                                local_hits.setdefault(k, v)
+        except Exception as e:
+            log.debug("remote search skipped: %s", e)
+    return local_hits
 
 
 @app.get("/api/sessions/{session_id}/messages")
 async def api_get_messages(session_id: str):
+    # 远程会话: 历史透传(两侧返回结构同构, 前端无感)
+    if await is_remote(session_id):
+        return await proxy_request("GET",
+                                   f"/api/sessions/{session_id}/messages")
     if session_id not in set(store.list_sessions()):
         # 新建后尚未落盘的会话: 返回空历史而不是 404——否则前端"新建会话"
         # 会走加载失败分支，渲染成空白
@@ -2755,8 +2809,15 @@ async def _start_daily_stream_prune() -> None:
     asyncio.create_task(_daily_stream_prune_loop())
 
 
+async def _register_main_loop() -> None:
+    """联邦后台刷新任务需要主 loop 引用(线程池上下文投递用)。"""
+    from aulos.web.remote_peer import set_main_loop
+    set_main_loop(asyncio.get_running_loop())
+
+
 app.router.add_event_handler("startup", _startup_maintenance)
 app.router.add_event_handler("startup", _start_daily_stream_prune)
+app.router.add_event_handler("startup", _register_main_loop)
 
 
 @app.get("/api/plans")
@@ -2860,6 +2921,13 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
                 or websocket.cookies.get("aulos_token"))
     if API_TOKEN and provided != API_TOKEN:
         await websocket.close(code=1008)
+        return
+    # 远程联邦: 远端会话的 WS 在门禁后短路——本地 accept 后双向中继到
+    # 远端 /ws/{sid}(协议纯透传, busy/权限/模型切换等全部类型天然兼容),
+    # 不创建本地 web_session、不进本地 dispatch。
+    if await is_remote(session_id):
+        await websocket.accept()
+        await relay_ws(websocket, session_id)
         return
     await websocket.accept()
     web_session = get_or_create_web_session(session_id)
@@ -3102,6 +3170,14 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
             await sender_task
 
 
+def _resolve_host(args: list) -> str:
+    """监听地址: 缺省 127.0.0.1 不变(本地壳直连)。远程联邦场景由远端
+    部署方显式放开(--host 0.0.0.0 或 AULOS_HOST), CLI 优先于环境变量。"""
+    if "--host" in args:
+        return args[args.index("--host") + 1]
+    return os.getenv("AULOS_HOST") or "127.0.0.1"
+
+
 def main() -> int:
     """启动入口: 参数解析 / 父进程看门狗 / 端口避让 / uvicorn 服务循环。
 
@@ -3126,6 +3202,7 @@ def main() -> int:
     args = sys.argv[1:]
     port = int(args[args.index("--port") + 1]) if "--port" in args \
         else int(os.getenv("AULOS_PORT") or 8000)
+    host = _resolve_host(args)
     # 端口文件: 壳由此得知避让后的实际端口。发布壳与开发态各用各的文件
     # （发布壳以 --port/--port-file 显式传入, 两种形态可同时存活互不抢占）
     port_file = USER_DIR / "port"
@@ -3187,14 +3264,17 @@ def main() -> int:
     port_file.parent.mkdir(parents=True, exist_ok=True)
     port_file.write_text(str(chosen), encoding="utf-8")
     (USER_DIR / "startup-error.log").unlink(missing_ok=True)   # 启动成功: 旧原因作废
-    print(f"✓ aulos 服务: http://127.0.0.1:{chosen}")
+    print(f"✓ aulos 服务: http://{host}:{chosen}")
+    if host not in ("127.0.0.1", "localhost"):
+        print("⚠ 非回环监听: token 门禁是唯一防线, 建议置于反代/TLS 之后,"
+              "勿裸暴露公网")
     # MCP 连接与 uvicorn 启动并行: 首屏不再等外部服务器握手。测试/CLI
     # 不经过 main(), _mcp_ready 保持预置就绪。
     if runtime_config.mcp_servers():
         _mcp_ready.clear()
         threading.Thread(target=_warm_mcp_tools, name="aulos-mcp-warm",
                          daemon=True).start()
-    uvicorn.run(app, host="127.0.0.1", port=chosen)
+    uvicorn.run(app, host=host, port=chosen)
     return 0
 
 

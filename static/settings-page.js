@@ -956,8 +956,107 @@ document.querySelectorAll("#settings-page .sp-section-body").forEach(body => {
   });
 });
 
-function openSettings() {
-  themeDd.setValue(themePref());   // 每次打开回显当前值
+/* ===================== 远程实例联邦（settings.json 的 remote 键）=====================
+ * 照 MCP 卡片范式: GET 回显(token 不回传只回 has_token) / POST 保存 /
+ * POST /test 服务端代发 ping(凭据不进浏览器)。保存成功后 loadSessions()
+ * 立即合并远端列表——远端配置本身无需重启(后端每次请求重读文件)。 */
+let remoteTested = false;   // 本次编辑是否已通过测试连接(保存前置条件)
+
+function remoteStatus(msg, isErr) {
+  const el = $("remote-save-status");
+  if (!el) return;
+  el.textContent = msg || "";
+  el.classList.toggle("err", !!isErr);
+}
+
+async function loadRemoteInstance() {
+  try {
+    const r = await fetch("/api/remote-instance");
+    if (!r.ok) return;
+    const d = await r.json();
+    $("remote-url").value = d.url || "";
+    $("remote-token").value = "";          // token 不回显
+    $("remote-token").placeholder = d.has_token
+      ? t("settings_page.remote.013")
+      : t("settings_page.remote.004");
+    $("btn-remote-disable").style.display = d.configured ? "" : "none";
+    $("remote-status").textContent = d.configured
+      ? "● " + t("settings_page.remote.009") : t("settings_page.remote.008");
+    remoteTested = false;
+    remoteStatus("");
+  } catch (e) { /* 静默: 设置页其余部分不受影响 */ }
+}
+
+async function saveRemoteInstance() {
+  const url = $("remote-url").value.trim();
+  const token = $("remote-token").value.trim();
+  if (!url && !token) return;
+  if (!remoteTested) { remoteStatus(t("settings_page.remote.012"), true); return; }
+  const r = await fetch("/api/remote-instance", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url, token })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (r.ok && d.ok) {
+    remoteStatus(t("settings_page.remote.010"));
+    $("remote-token").value = "";
+    $("btn-remote-disable").style.display = "";
+    $("remote-status").textContent = "● " + t("settings_page.remote.009");
+    if (typeof loadSessions === "function") loadSessions();   // 立即合并远端列表
+  } else {
+    remoteStatus(d.detail || String(r.status), true);
+  }
+}
+
+async function testRemoteInstance() {
+  const btn = $("btn-remote-test");
+  btn.disabled = true;
+  remoteStatus(t("settings_page.remote.005") + "…");
+  try {
+    const r = await fetch("/api/remote-instance/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: $("remote-url").value.trim(),
+                             token: $("remote-token").value.trim() })
+    });
+    const d = await r.json().catch(() => ({}));
+    remoteStatus(d.detail || String(r.status), !d.ok);
+    if (d.ok) remoteTested = true;
+  } catch (e) {
+    remoteStatus(String(e), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function disableRemoteInstance() {
+  const r = await fetch("/api/remote-instance", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: false })
+  });
+  if (r.ok) {
+    remoteTested = false;
+    remoteStatus(t("settings_page.remote.011"));
+    $("btn-remote-disable").style.display = "none";
+    $("remote-status").textContent = t("settings_page.remote.008");
+    $("remote-url").value = "";
+    $("remote-token").value = "";
+    if (typeof loadSessions === "function") loadSessions();
+  }
+}
+
+const _btnRemoteTest = $("btn-remote-test");
+if (_btnRemoteTest) _btnRemoteTest.onclick = testRemoteInstance;
+const _btnRemoteSave = $("btn-remote-save");
+if (_btnRemoteSave) _btnRemoteSave.onclick = saveRemoteInstance;
+const _btnRemoteDisable = $("btn-remote-disable");
+if (_btnRemoteDisable) _btnRemoteDisable.onclick = disableRemoteInstance;
+/* 重新编辑输入后, 旧的"已测试"作废, 须重测再保存 */
+for (const id of ["remote-url", "remote-token"]) {
+  const el = $(id);
+  if (el) el.addEventListener("input", () => { remoteTested = false; });
+}
+
+function openSettings() {  themeDd.setValue(themePref());   // 每次打开回显当前值
   $("fs-ui-input").value = String(fsUiPref());
   $("fs-code-input").value = String(fsChatPref());
   applyBgBrightness();   // 回显当前值并同步滑轨 --val 填充（含边界推导）
@@ -968,6 +1067,7 @@ function openSettings() {
   loadSearchStatus();                // 全文搜索: 分词器 + 索引状态（失败静默）
   loadProviders().then(renderProviderSettings);   // 拉取供应商配置并渲染
   loadMcpServers().then(renderMcpSettings);       // 拉取 MCP 配置与连接状态并渲染
+  loadRemoteInstance();                           // 远程实例联邦: 回显配置（失败静默）
   renderAllowlistSettings();                      // 拉取命令白名单并渲染
   renderDenylistSettings();                       // 拒绝清单
   renderSensitivePathsSettings();                 // 用户敏感路径

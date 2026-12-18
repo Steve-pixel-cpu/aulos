@@ -688,3 +688,120 @@ async def api_open_config():
     except Exception as e:
         raise HTTPException(status_code=500, detail=t("server_settings.041", {"p0": e}))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# 远程实例联邦: 设置页图形化配置（读改写 settings.json 的 remote 键）
+# ---------------------------------------------------------------------------
+
+def _read_remote_cfg() -> dict:
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    cfg = data.get("remote") if isinstance(data, dict) else None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _write_remote_cfg(cfg: Optional[dict]) -> None:
+    """读-改-写 settings.json 的 remote 键(其他键原样保留); None=删除该键。
+    失败降级为不持久化, 不打断请求(与 _save_setting 同策略)。"""
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    if cfg is None:
+        data.pop("remote", None)
+    else:
+        data["remote"] = cfg
+    try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+@app.get("/api/remote-instance")
+async def api_remote_instance_get():
+    """回显远程实例配置。token 不回传(只回 has_token), 防止页面上泄露。"""
+    cfg = _read_remote_cfg()
+    return {"configured": bool(cfg.get("url") and cfg.get("token")),
+            "url": str(cfg.get("url") or ""),
+            "has_token": bool(cfg.get("token"))}
+
+
+@app.post("/api/remote-instance")
+async def api_remote_instance_set(request: dict):
+    """保存远程实例配置。
+
+    token 空 + 已有配置 = 保留现值(编辑 url 不必重贴 token);
+    enabled=false = 断开联邦(删除 remote 键, 即回纯本地)。
+    """
+    if request.get("enabled") is False:
+        _write_remote_cfg(None)
+        return {"ok": True, "configured": False}
+    url = str(request.get("url") or "").strip().rstrip("/")
+    if url and "://" not in url:
+        url = "http://" + url
+    token = str(request.get("token") or "").strip()
+    old = _read_remote_cfg()
+    if not token:
+        token = str(old.get("token") or "")
+    if not url or not token:
+        raise HTTPException(status_code=400,
+                            detail=t("server_settings.047"))
+    _write_remote_cfg({"url": url, "token": token})
+    return {"ok": True, "configured": True, "url": url, "has_token": True}
+
+
+@app.post("/api/remote-instance/test")
+async def api_remote_instance_test(request: dict):
+    """测试连接: 服务端代发 GET /api/ping(凭据不进浏览器网络层)。
+
+    url 省略时测当前已存配置。返回 {ok, detail}: ok=true 时 detail 带
+    远端会话数。复用 remote_peer 的探活逻辑, 门禁错误(403)单独提示。
+    """
+    import aiohttp
+    from aulos.web.remote_peer import _auth, load_peer, SETTINGS_FILE as RP_SETTINGS
+    url = str(request.get("url") or "").strip().rstrip("/")
+    if url and "://" not in url:
+        url = "http://" + url
+    token = str(request.get("token") or "").strip()
+    if not url or not token:
+        peer = load_peer()
+        if peer is None:
+            raise HTTPException(status_code=400,
+                                detail=t("server_settings.047"))
+        url, token = peer.base, peer.token
+    try:
+        async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=6)) as s:
+            async with s.get(f"{url}/api/ping",
+                             headers={"x-aulos-token": token}) as r:
+                if r.status == 403:
+                    return {"ok": False, "status": 403,
+                            "detail": t("server_settings.049")}
+                if r.status != 200:
+                    return {"ok": False, "status": r.status,
+                            "detail": t("server_settings.050", {"p0": r.status})}
+                body = await r.json(content_type=None)
+            if not isinstance(body, dict) or body.get("app") != "aulos":
+                return {"ok": False, "detail": t("server_settings.051")}
+            # 再探会话列表, 顺带回带会话数(失败不算致命, ping 已证明可达)
+            count = None
+            try:
+                async with s.get(f"{url}/api/sessions",
+                                 headers={"x-aulos-token": token}) as r2:
+                    if r2.status == 200:
+                        d2 = await r2.json(content_type=None)
+                        count = len(d2.get("sessions") or [])
+            except Exception:
+                pass
+            return {"ok": True,
+                    "detail": t("server_settings.052",
+                                {"p0": count if count is not None else "?"})}
+    except Exception as e:
+        return {"ok": False, "detail": t("server_settings.048", {"p0": e})}

@@ -303,6 +303,9 @@ Linux `.AppImage`），均带自动更新。细节见 [PACKAGING.md](PACKAGING.m
 与 [docs/desktop-release-notes.md](docs/desktop-release-notes.md)
 （Linux 依赖、Wayland/VMware 显示问题排查、签名密钥）。
 
+远程部署与多机联邦（把另一台机器的 aulos 会话同步进本地侧栏）见
+[docs/remote-federation.md](docs/remote-federation.md)。
+
 ## 测试
 
 ```bash

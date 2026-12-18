@@ -187,6 +187,13 @@ STRINGS = {
     "server.062": "Boot animation exceeds the 50MB limit",
     "server_settings.045": "Boot animation toggle must be a boolean, got {p0}",
     "server_settings.046": "Appearance preferences must be an object, got {p0}",
+    # Remote instance federation (Settings -> "Remote instance" card)
+    "server_settings.047": "URL and token are required",
+    "server_settings.048": "Cannot connect: {p0}",
+    "server_settings.049": "Token mismatch (remote returned 403); check the remote ~/.aulos/token",
+    "server_settings.050": "Remote returned HTTP {p0}",
+    "server_settings.051": "Target is not an aulos instance (/api/ping check failed)",
+    "server_settings.052": "Connected; {p0} sessions on the remote",
     # Browser tool runtime (one-click install in Settings)
     "browser.001": "Failed to reach PyPI: {p0}",
     "browser.002": "No {p1} package is available for this platform ({p0})",

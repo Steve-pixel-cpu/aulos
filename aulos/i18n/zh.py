@@ -182,6 +182,13 @@ STRINGS = {
     "server.062": "开机动画超出 50MB 限制",
     "server_settings.045": "开机动画开关需为布尔值，收到 {p0}",
     "server_settings.046": "外观偏好需为对象，收到 {p0}",
+    # 远程实例联邦(设置页「远程实例」卡片)
+    "server_settings.047": "地址与令牌不能为空",
+    "server_settings.048": "无法连接: {p0}",
+    "server_settings.049": "令牌不匹配（远端返回 403），请核对远端 ~/.aulos/token",
+    "server_settings.050": "远端返回 HTTP {p0}",
+    "server_settings.051": "目标不是 aulos 实例（/api/ping 校验失败）",
+    "server_settings.052": "连接成功，远端 {p0} 个会话",
     # 浏览器工具运行时（设置页「一键安装」）
     "browser.001": "连接 PyPI 失败: {p0}",
     "browser.002": "没有适配当前平台（{p0}）的 {p1} 安装包",

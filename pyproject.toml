@@ -1,6 +1,6 @@
 [project]
 name = "aulos"
-version = "5.6.1"
+version = "5.7.0"
 requires-python = ">=3.14"
 dependencies = [
     "anthropic>=1.5.0",
@@ -9,6 +9,8 @@ dependencies = [
     "python-dotenv>=1.2.3",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
+    # 远程实例联邦(remote_peer): 一个库同时覆盖 REST 透传与 WS 中继的客户端侧
+    "aiohttp>=3.9",
     "tzdata>=2026.4",
     "mcp>=2",
     "pyyaml>=6.0",
