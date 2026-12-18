@@ -213,6 +213,14 @@ class SessionStore:
             timestamp=datetime.now(timezone.utc).isoformat()
         ).model_dump()
         self._append_entry(file_path, entry)
+        # 写时索引: 落盘后同步补进 FTS（追加后立即可查——压缩归档的内容
+        # 靠它找回, 时序是本钩子的存在理由）。best-effort: 索引故障只打
+        # WARN, 绝不阻断持久化主路径; 失败时对账键落后, 后台 reindex 自愈。
+        try:
+            from aulos.search_index import index_message  # 延迟导入: 解模块环
+            index_message(self, session_id, message, entry["timestamp"])
+        except Exception as e:
+            print(f"[WARN] live search index failed: {e}")
         return curr_id
 
     # 注: 曾有 rewrite_session(压缩后重写整个会话文件)。压缩已改为

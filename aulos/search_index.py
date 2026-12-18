@@ -27,8 +27,11 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager, suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+from aulos.models import TextContentBlock
 
 
 @contextmanager
@@ -229,10 +232,11 @@ def _db_path(store) -> Path:
         return db_path()
 
 
-def _connect(store=None) -> sqlite3.Connection:
-    # 只留 busy 超时: journal_mode 在并发写者在场时会撞锁, 挪进 _ensure_schema
+def _connect(store=None, timeout: float = 30) -> sqlite3.Connection:
+    # 只留 busy 超时: journal_mode 在并发写者在场时会撞锁, 挪进 _ensure_schema。
+    # 写时索引（index_message）走持久化主路径, 用短超时——锁等待不能拖慢落盘。
     con = sqlite3.connect(_db_path(store) if store is not None else db_path(),
-                          timeout=30)
+                          timeout=timeout)
     con.execute("PRAGMA synchronous=NORMAL")
     return con
 
@@ -294,6 +298,113 @@ def reset_index(store=None) -> None:
         con.commit()
     finally:
         con.close()
+
+
+# --- 写时索引（当前会话: 落盘即入索引, 毫秒级同步小事务）---
+
+def _msg_index_parts(message) -> tuple[str, str]:
+    """单条消息 → (正文, 工具I/O) 两股文本, 分支与 storage._searchable_text
+    同款: Text 块/file 块归正文, tool_use.input/tool_result.output 归工具I/O
+    （aux 命中不计入 body, 防 JSON 双计分——与 _index_one 的列语义一致）。"""
+    parts_t: list[str] = []
+    parts_a: list[str] = []
+    for block in getattr(message, "content", None) or []:
+        if isinstance(block, TextContentBlock):
+            parts_t.append(block.text)
+        elif getattr(block, "type", "") == "tool_use":
+            parts_a.append(str(getattr(block, "input", "") or ""))
+        elif getattr(block, "type", "") == "tool_result":
+            parts_a.append(str(getattr(block, "output", "") or ""))
+        elif getattr(block, "type", "") == "file":
+            parts_t.append(f"{getattr(block, 'name', '')} {getattr(block, 'text', '')}")
+    return "\n".join(parts_t), "\n".join(parts_a)
+
+
+def index_message(store, sid: str, message, timestamp: str = "") -> bool:
+    """写时索引: 一条消息刚追加进会话 JSONL, 同步把它补进 FTS 索引。
+
+    时序是本函数的存在理由——"刚被压缩的内容恰好没被索引"的缺口靠它
+    补上: 追加后立即可查（同步小事务, 单条消息毫秒级）, 不走后台批建
+    队列。设计约束:
+    - 刻意绕过冷静期（_FRESH_GATE 只管批量路径: 批量路径防"正在聊的
+      对话"污染历史搜索, 而本路径的目的恰恰是让当前会话可搜）。
+    - 不改写既有索引行的切分边界: 单条消息独立成行（body/aux/raw/araw）,
+      与 _index_one 的会话级分块行并存; 对账键 (mtime_ns, size) 同事务
+      推进, 后台 reindex 见 key 一致即跳过, 不会重复重建。
+    - meta（tokenizer/schema）未落或不匹配时在本地引导: 后台 reindex 靠
+      reset_index 引导, 但它被冷静期挡在活跃会话外——若在此让位, 当前
+      会话就永远进不了索引。不匹配时复刻 reindex 的做法（清库再落 meta,
+      旧 tokenizer 的行不能与新行共存）, 加 _BG_LOCK 与后台批写互斥。
+    - 时间戳单位与 _index_one 对齐: msgs.ts 与 state.first/last_ts 都是
+      epoch 纳秒（日期过滤按纳秒比较）。
+    返回 True=已入索引; False=跳过或失败（调用方只打 WARN, 绝不阻断落盘）。"""
+    try:
+        con = _connect(store, timeout=2.0)
+        try:
+            _ensure_schema(con)
+            if _need_rebuild(con):
+                _bootstrap_meta(con, store)
+            key = store.session_file_key(sid)
+            if key is None:
+                return False
+            body_raw, aux_raw = _msg_index_parts(message)
+            ts_ns = _entry_ts_ns(timestamp, fallback_ns=key[0])
+            if con.execute("SELECT 1 FROM state WHERE sid=?", (sid,)).fetchone() is None:
+                # 首条消息: 复用幂等全量建（含 Session Memory 摘要行）
+                _index_one(con, store, sid)
+                con.execute(
+                    "UPDATE state SET mtime_ns=?, size=? WHERE sid=?",
+                    (key[0], key[1], sid))
+                con.commit()
+                return True
+            if body_raw.strip() or aux_raw.strip():
+                con.execute(
+                    "INSERT INTO msgs(body, aux, sid, role, ts, raw, araw) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (_tokenize_text(body_raw[:_RAW_CAP]),
+                     _tokenize_text(aux_raw[:_RAW_CAP]),
+                     sid, getattr(message, "role", ""), ts_ns,
+                     body_raw[:_RAW_CAP], aux_raw[:_RAW_CAP]))
+            con.execute(
+                "UPDATE state SET mtime_ns=?, size=?, "
+                "last_ts=MAX(COALESCE(last_ts,0),?) WHERE sid=?",
+                (key[0], key[1], ts_ns, sid))
+            con.commit()
+            return True
+        finally:
+            con.close()
+    except Exception:
+        return False
+
+
+def _bootstrap_meta(con: sqlite3.Connection, store) -> None:
+    """写时路径的索引引导（见 index_message）。meta 为空: 直接落（无旧行可清）;
+    不匹配: 清库再落——与 reindex 的 reset_index 分支同一套动作。只在这个
+    罕见分支上拿 _BG_LOCK（与后台批写互斥）, 且限时获取: 持久化主路径不能
+    被一轮 60 会话的批建卡住; 拿不到锁就放弃（返回, 下条消息再试）。"""
+    empty = con.execute("SELECT count(*) FROM meta").fetchone()[0] == 0
+    if empty:
+        kind, _ = get_tokenizer()
+        con.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('tokenizer',?)", (kind,))
+        con.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('schema',?)", (_SCHEMA,))
+        con.commit()
+        return
+    if not _BG_LOCK.acquire(timeout=2.0):
+        raise RuntimeError("index rebuild in progress, skip live index")
+    try:
+        reset_index(store)
+    finally:
+        _BG_LOCK.release()
+
+
+def _entry_ts_ns(timestamp: str, fallback_ns: float) -> float:
+    """存储条目的 ISO 时间戳 → epoch 纳秒; 解析不了回退文件 mtime（同为 ns）。"""
+    if timestamp:
+        try:
+            return datetime.fromisoformat(timestamp).timestamp() * 1e9
+        except Exception:
+            pass
+    return fallback_ns
 
 
 # --- 构建: 增量对账 ---

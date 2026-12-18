@@ -314,9 +314,13 @@ class TestSentenceSnap:
 class TestFreshGate:
     """冷静期: 活跃中的会话延迟入索引, 静默后自动补录。"""
 
-    def test_active_session_deferred_then_indexed(self, store, tmp_path):
+    def test_active_session_deferred_then_indexed(self, store, tmp_path, monkeypatch):
         import os
         import time
+        # 写时索引钩子（save_message → index_message）刻意绕过冷静期, 它会让
+        # 活跃会话立刻有 state 行——本用例验证的是**批量路径**的冷静期语义,
+        # 故关掉写时钩子。写时路径自身的时序契约见 test_live_index.py。
+        monkeypatch.setattr(si, "index_message", lambda *a, **k: False)
         si.set_fresh_gate(True)
         try:
             _add(store, "s-hot", ["刚刚发生的讨论"])

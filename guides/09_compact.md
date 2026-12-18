@@ -21,7 +21,7 @@
 > **注（生产口径）**：此节是 CC compact.rs 的教学镜像。aulos 生产触发的
 > 口径不是这里的双触发判断，而是 runtime 的 `_context_over_compact_threshold`
 > ——看**最近一次 API 调用的真实 usage**（input+缓存读写），阈值默认
-> 750K；按轮累加的 usage 会把工具迭代重复计入（迭代 N 次 = N 份上下文），
+> 400K（`runtime.DEFAULT_AUTO_COMPACT_THRESHOLD = 400_000`）；按轮累加的 usage 会把工具迭代重复计入（迭代 N 次 = N 份上下文），
 > 造成误触发→失忆→重读循环。`compact.should_compact` 仅为对齐源码结构
 > 保留，生产路径零调用。
 

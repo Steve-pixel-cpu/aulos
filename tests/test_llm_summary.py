@@ -202,3 +202,92 @@ def test_resumary_passes_previous_summary_and_increment_only():
     assert len(second["messages"]) == 1 + (26 - first_cut) + 1
     # 新视图 = [续接摘要] + 保留 8 条
     assert len(view) == 9
+
+
+# --- 压缩摘要机械提取 spill 路径（纯 CPU, 不经模型）---
+
+def _spill_result(i: int, path: str) -> Message:
+    from aulos.runtime import MICROCOMPACT_PLACEHOLDER
+    return Message.tool_result(
+        id=f"t{i}", name="bash",
+        output=MICROCOMPACT_PLACEHOLDER
+              + f"\n[Full output saved to `{path}` — recover with read_file]",
+        is_error=False)
+
+
+def _session_with_spills(n_users: int = 12) -> Session:
+    msgs = [Message.user_text(f"旧消息{i} " + "x" * 40) for i in range(n_users)]
+    msgs += [
+        Message(role="assistant", content=[
+            ToolContentBlock(id="t1", name="bash", input="cat big.txt")]),
+        _spill_result(1, "C:/spill/one.txt"),
+        Message(role="assistant", content=[
+            ToolContentBlock(id="t2", name="bash", input="cat big2.txt")]),
+        _spill_result(2, "C:/spill/two.txt"),
+        Message.user_text("最近一条"),
+    ]
+    return Session(messages=msgs)
+
+
+def test_LLM摘要路径_输出追加spill路径节():
+    """占位符被 Full Compact 归档后, 路径只能活在 LLM 摘要里——指令不保证
+    保留它。机械追加一节: 零信任模型, 路径必在。"""
+    rt = make_runtime(_session_with_spills(), SummaryFakeClient())
+    msgs = rt.session().messages
+    keep_from = len(msgs) - 1                  # 归档区含两条带路径占位符
+
+    summary = rt._build_compact_summary(msgs, keep_from)
+
+    assert "LLM 摘要内容" in summary            # LLM 主路径照常
+    section = "Archived tool output files (recover with read_file):"
+    assert section in summary
+    tail = summary[summary.index(section):]
+    assert "  - C:/spill/one.txt" in tail and "  - C:/spill/two.txt" in tail
+    assert summary.index("LLM 摘要内容") < summary.index(section)   # 节在摘要之后
+
+
+def test_规则回退路径_输出同样带spill节():
+    """端点故障回退规则摘要: 模型根本没看过归档区——最需要机械节的地方。"""
+    rt = make_runtime(_session_with_spills(), SummaryFakeClient(mode="raise"))
+    msgs = rt.session().messages
+
+    summary = rt._build_compact_summary(msgs, len(msgs) - 1)
+
+    assert "Archived tool output files (recover with read_file):" in summary
+    assert "C:/spill/one.txt" in summary and "C:/spill/two.txt" in summary
+
+
+def test_SessionMemory零调用路径_输出同样带spill节():
+    client = SummaryFakeClient()
+    rt = make_runtime(_session_with_spills(), client)
+    msgs = rt.session().messages
+    rt._session_memory.summary = "滚动摘要"
+    rt._session_memory.digested = len(msgs)    # 已覆盖整个归档区
+
+    summary = rt._build_compact_summary(msgs, len(msgs) - 1)
+
+    assert summary.startswith("滚动摘要")
+    assert "Archived tool output files (recover with read_file):" in summary
+    assert client.summary_calls == []           # 零调用路径仍是零调用
+
+
+def test_归档区无spill路径_不加节():
+    rt = make_runtime(make_session(12), SummaryFakeClient())
+    msgs = rt.session().messages
+
+    summary = rt._build_compact_summary(msgs, 8)
+
+    assert summary == "LLM 摘要内容"
+    assert "Archived tool output files" not in summary
+
+
+def test_保留区的spill路径不进摘要节():
+    """节只覆盖归档区（msgs[:keep_from]）——保留区占位符仍带路径, 自身可寻。"""
+    rt = make_runtime(_session_with_spills(), SummaryFakeClient())
+    msgs = rt.session().messages
+    # 切割点落在第一条 spill 之前: 两条带路径结果都在保留区
+    keep_from = 12
+
+    summary = rt._build_compact_summary(msgs, keep_from)
+
+    assert "Archived tool output files" not in summary

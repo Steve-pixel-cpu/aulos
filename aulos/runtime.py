@@ -29,6 +29,8 @@ from aulos.compact import (
     format_findings_section,
     summarize_messages,
     extract_assistant_findings,
+    extract_spill_paths,
+    format_spill_section,
 )
 from aulos.hooks import HookRunner, HookResult
 from aulos.models import Message, TextContentBlock, AnyContentBlock, ImageContentBlock, ToolContentBlock, ToolResultContentBlock, Session
@@ -294,10 +296,24 @@ MICROCOMPACT_KEEP_RECENT = 8        # 最近 N 条工具结果原文保留
 MICROCOMPACT_MIN_CHARS = 1_000      # 太短的结果不值得清（省不了几个 token）
 MICROCOMPACT_PLACEHOLDER = "[Old tool result content cleared]"
 # 可清除白名单: 高产出、可复现（重跑命令/重读文件即可拿回）。todo/plan/
-# agent 等低产出或不可复现的结果不动。
+# agent 等低产出或不可复现的结果不动。搜索类工具完全符合白名单定义
+# （重跑即得）且输出常达 10-20K token——session_search 名字固定, 直接列;
+# MCP 搜索服务器的远程工具名运行时才可知（mcp__<server>__<tool> 动态拼接）,
+# 按 server 段收录。
 MICROCOMPACT_COMPACTABLE_TOOLS = frozenset({
-    "read_file", "grep", "glob", "bash", "powershell",
+    "read_file", "grep", "glob", "bash", "powershell", "session_search",
 })
+MICROCOMPACT_MCP_SERVERS = frozenset({"anysearch", "kb-local"})
+_MCP_SERVER_RE = re.compile(r"^mcp__([A-Za-z0-9_-]+)__")
+
+
+def _microcompact_compactable(name: str) -> bool:
+    """工具结果是否可被 MicroCompact 清除: 白名单精确命中, 或 MCP 工具的
+    server 段属于搜索类服务器。"""
+    if name in MICROCOMPACT_COMPACTABLE_TOOLS:
+        return True
+    m = _MCP_SERVER_RE.match(name)
+    return bool(m and m.group(1) in MICROCOMPACT_MCP_SERVERS)
 
 # --- 压缩后文件重注入（借鉴 Claude Code post-compact restore）---
 # 压缩摘要保结论, 但文件原文不进去。把归档区里最近读过的文件随续接消息
@@ -1555,54 +1571,63 @@ class ConversationRuntime:
         熔断器: LLM 摘要连续失败 _SUMMARY_BREAKER_LIMIT 次（端点持续故障）
         后, 本会话停用 LLM 摘要、直接走规则摘要——否则压缩激活状态下每轮
         请求都会重试一次注定失败的 side-call, 白烧调用且拖慢响应。
-        手动 /compact 或热换 api_client 时复位（用户明确要求重试/端点已换）。"""
+        手动 /compact 或热换 api_client 时复位（用户明确要求重试/端点已换）。
+
+        落盘地址节: MicroCompact 占位符带 spill 路径, 但占位符被归档后路径
+        只能活在 LLM 摘要里——摘要指令不保证保留它, 等于白落盘。仿结论
+        锚点的做法, 在返回前从归档区机械抽取（纯 CPU, 不经模型）追加一节。"""
         def _rule_fallback() -> str:
             return format_compact_summary(summarize_messages(msgs[:keep_from]))
 
-        if self._summary_disabled:
-            return _rule_fallback()
-        # Session Memory 中间层（零调用路径）: 后台滚动摘要已覆盖归档区
-        # → 直接当压缩结果, 现场摘要 side-call 都不用发
-        mem = self._session_memory
-        if mem.summary and mem.digested >= keep_from:
-            # 逐字锚点（消费端派生）: 滚动摘要经多代 LLM 接力合并, 误差
-            # 单调累积且持久化跨重启存续——它是这里归档区的唯一表示,
-            # 漂移无处对冲。msgs 原文从不截断, 直接从归档区机械抽取助手
-            # 结论原文拼在摘要后（复用 summarize_messages 的 findings
-            # 逻辑）: 锚点由代码维护、永不经过模型。纯 CPU, 保持零调用。
-            anchors = format_findings_section(
-                extract_assistant_findings(msgs[:keep_from]))
-            return mem.summary + ("\n\n" + anchors if anchors else "")
-        prev_summary: Optional[str] = None
-        archived = msgs[:keep_from]
-        if self._compact_cache is not None:
-            cached_cut, cached_summary = self._compact_cache
-            if 0 < cached_cut < keep_from:
-                prev_summary = cached_summary
-                archived = msgs[cached_cut:keep_from]
-        # 滚动摘要覆盖了归档区前段且比压缩缓存更新: 当增量起点用,
-        # 现场摘要只喂 digested 之后的剩余部分
-        if (mem.summary and 0 < mem.digested < keep_from
-                and mem.digested > (self._compact_cache[0]
-                                    if self._compact_cache else 0)):
-            prev_summary = mem.summary
-            archived = msgs[mem.digested:keep_from]
-        try:
-            summary = self._llm_summarize(archived, prev_summary)
-        except TurnInterrupted:
-            raise   # 用户打断: 不做规则摘要兜底, 直接收束本轮
-        except Exception as e:
-            self._summary_fail_streak += 1
-            if self._summary_fail_streak >= self._SUMMARY_BREAKER_LIMIT:
-                self._summary_disabled = True
-                print(f"[WARN] llm summarize 连续失败 "
-                      f"{self._summary_fail_streak} 次, 本会话停用 LLM 压缩摘要, "
-                      f"改用规则摘要（手动 /compact 复位）")
-            else:
-                print(f"[WARN] llm summarize failed, fallback to rule-based: {e}")
-            return _rule_fallback()
-        self._summary_fail_streak = 0
-        return summary
+        def _core() -> str:
+            if self._summary_disabled:
+                return _rule_fallback()
+            # Session Memory 中间层（零调用路径）: 后台滚动摘要已覆盖归档区
+            # → 直接当压缩结果, 现场摘要 side-call 都不用发
+            mem = self._session_memory
+            if mem.summary and mem.digested >= keep_from:
+                # 逐字锚点（消费端派生）: 滚动摘要经多代 LLM 接力合并, 误差
+                # 单调累积且持久化跨重启存续——它是这里归档区的唯一表示,
+                # 漂移无处对冲。msgs 原文从不截断, 直接从归档区机械抽取助手
+                # 结论原文拼在摘要后（复用 summarize_messages 的 findings
+                # 逻辑）: 锚点由代码维护、永不经过模型。纯 CPU, 保持零调用。
+                anchors = format_findings_section(
+                    extract_assistant_findings(msgs[:keep_from]))
+                return mem.summary + ("\n\n" + anchors if anchors else "")
+            prev_summary: Optional[str] = None
+            archived = msgs[:keep_from]
+            if self._compact_cache is not None:
+                cached_cut, cached_summary = self._compact_cache
+                if 0 < cached_cut < keep_from:
+                    prev_summary = cached_summary
+                    archived = msgs[cached_cut:keep_from]
+            # 滚动摘要覆盖了归档区前段且比压缩缓存更新: 当增量起点用,
+            # 现场摘要只喂 digested 之后的剩余部分
+            if (mem.summary and 0 < mem.digested < keep_from
+                    and mem.digested > (self._compact_cache[0]
+                                        if self._compact_cache else 0)):
+                prev_summary = mem.summary
+                archived = msgs[mem.digested:keep_from]
+            try:
+                summary = self._llm_summarize(archived, prev_summary)
+            except TurnInterrupted:
+                raise   # 用户打断: 不做规则摘要兜底, 直接收束本轮
+            except Exception as e:
+                self._summary_fail_streak += 1
+                if self._summary_fail_streak >= self._SUMMARY_BREAKER_LIMIT:
+                    self._summary_disabled = True
+                    print(f"[WARN] llm summarize 连续失败 "
+                          f"{self._summary_fail_streak} 次, 本会话停用 LLM 压缩摘要, "
+                          f"改用规则摘要（手动 /compact 复位）")
+                else:
+                    print(f"[WARN] llm summarize failed, fallback to rule-based: {e}")
+                return _rule_fallback()
+            self._summary_fail_streak = 0
+            return summary
+
+        summary = _core()
+        spill = format_spill_section(extract_spill_paths(msgs[:keep_from]))
+        return summary + ("\n\n" + spill if spill else "")
 
     # --- Session Memory 中间层: 后台增量维护滚动摘要 ---
     # （三层体系: MicroCompact 清旧结果 → 这里预建摘要 → 现场全量摘要兜底;
@@ -1663,7 +1688,7 @@ class ConversationRuntime:
             i for i, m in enumerate(view)
             if m.role == "tool" and len(m.content) == 1
             and isinstance(m.content[0], ToolResultContentBlock)
-            and m.content[0].name in MICROCOMPACT_COMPACTABLE_TOOLS
+            and _microcompact_compactable(m.content[0].name)
             and len(m.content[0].output) >= MICROCOMPACT_MIN_CHARS
         ]
         keep = set(result_slots[-MICROCOMPACT_KEEP_RECENT:])

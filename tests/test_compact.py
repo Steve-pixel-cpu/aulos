@@ -6,7 +6,7 @@ tool_result 之间——悬空 tool_result 会让下一轮请求被 API 400 掉�
 """
 
 from aulos.compact import CompactionConfig, compact_session
-from aulos.models import Message, ToolContentBlock
+from aulos.models import Message, TextContentBlock, ToolContentBlock
 
 
 def _assistant_tool_use(tool_id: str) -> Message:
@@ -81,3 +81,69 @@ def test_回退到头时宁可不压():
 
     assert result.removed_count == 0
     assert result.compacted_messages == messages
+
+# --- 续接消息植入检索指针 / 压缩摘要机械提取 spill 路径 ---
+
+def test_续接消息含检索指针文案():
+    """模型不知道自己忘了什么——续接消息是唯一能植入「先搜再问」意识的时机。"""
+    from aulos.compact import continuation_message
+
+    msg = continuation_message("摘要正文", preserved=True)
+    text = msg.content[0].text
+    assert "session_search tool (this session included)" in text
+    assert "search first instead of asking the user or re-doing work" in text
+    # 原有文案不变: 情况说明 / 摘要正文 / verbatim 说明 / 行为指令
+    assert text.startswith("This session is being continued from a previous conversation")
+    assert "摘要正文" in text
+    assert "Recent messages are preserved verbatim." in text
+    assert "Continue the conversation from where it left off" in text
+    # 无保留区时同样带指针
+    text2 = continuation_message("摘要正文", preserved=False).content[0].text
+    assert "session_search" in text2 and "preserved verbatim" not in text2
+
+
+def _spilled_result(tool_id: str, path: str) -> Message:
+    """MicroCompact 占位符形态的工具结果: 占位符 + 落盘路径。"""
+    from aulos.runtime import MICROCOMPACT_PLACEHOLDER
+    return Message.tool_result(
+        id=tool_id, name="bash",
+        output=MICROCOMPACT_PLACEHOLDER
+              + f"\n[Full output saved to `{path}` — recover with read_file]",
+        is_error=False)
+
+
+def test_extract_spill_paths_去重保序_只看tool结果():
+    from aulos.compact import extract_spill_paths
+
+    msgs = [
+        Message.user_text("user"),
+        Message(role="assistant", content=[TextContentBlock(
+            text="output says Full output saved to `C:/not-a-tool-result.txt`")]),
+        _spilled_result("t1", "C:/spill/b.txt"),
+        _spilled_result("t2", "C:/spill/a.txt"),
+        _spilled_result("t3", "C:/spill/b.txt"),      # 重复路径
+        Message.tool_result(id="t4", name="bash", output="[Old tool result content cleared]",
+                            is_error=False),           # 占位符无路径
+    ]
+    assert extract_spill_paths(msgs) == ["C:/spill/b.txt", "C:/spill/a.txt"]
+    assert extract_spill_paths([Message.user_text("x")]) == []
+
+
+def test_format_spill_section_空列表返回空串_有路径成节():
+    from aulos.compact import format_spill_section
+
+    assert format_spill_section([]) == ""
+    out = format_spill_section(["C:/a.txt", "C:/b.txt"])
+    assert out.startswith("Archived tool output files (recover with read_file):")
+    assert "  - C:/a.txt" in out and "  - C:/b.txt" in out
+
+
+def test_SUMMARY_INSTRUCTION_不再宣称永远丢失():
+    from aulos.compact import SUMMARY_INSTRUCTION
+
+    assert "lost forever" not in SUMMARY_INSTRUCTION
+    assert "re-derivable or recoverable" in SUMMARY_INSTRUCTION
+    # 保留项没丢: 用户意图逐字 / 精确路径行号 / 决策
+    assert "intent verbatim" in SUMMARY_INSTRUCTION
+    assert "all decisions" in SUMMARY_INSTRUCTION
+    assert "do not pad" in SUMMARY_INSTRUCTION
