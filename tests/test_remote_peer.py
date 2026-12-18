@@ -397,3 +397,35 @@ def test_session_list_sort_remote_never_flips_ahead():
                                it["id"]), reverse=True)
     ids = [it["id"] for it in items]
     assert ids.index("a") < ids.index("b"), ids   # 本地 a 恒在远端 b 前
+
+
+# ------------------------------------------------------------
+# is_remote 纯读缓存语义(防卡顿): 未命中绝不等待远端刷新
+# ------------------------------------------------------------
+
+def test_is_remote_never_blocks(peer_file, fresh_cache, monkeypatch):
+    """未命中 sid: 立即 False(哪怕缓存为空), 且不触发任何网络等待——
+    曾在此处同步等远端列表拉取(最长 timeout), 走慢速隧道时本地会话
+    请求被远端 RTT 拖住, 整页卡顿。"""
+    # 把 _kick_refresh 换成哨兵: 若被调用说明踢了后台刷新(允许), 但
+    # 若尝试"等待完成"则必须失败
+    async def _boom():
+        raise AssertionError("is_remote must not await remote refresh")
+    monkeypatch.setattr(remote_peer, "_refresh_once", _boom, raising=False)
+    assert asyncio.run(remote_peer.is_remote(REMOTE_SID)) is False   # 空缓存未命中
+    _mark_remote(fresh_cache)
+    assert asyncio.run(remote_peer.is_remote(REMOTE_SID)) is True    # 命中
+    assert asyncio.run(remote_peer.is_remote(LOCAL_SID)) is False    # 未命中
+    assert asyncio.run(remote_peer.is_remote("")) is False           # 空 sid
+
+
+def test_is_remote_without_peer(peer_file, fresh_cache, monkeypatch):
+    monkeypatch.setattr(remote_peer, "SETTINGS_FILE",
+                        fresh_cache and remote_peer.SETTINGS_FILE)
+    # 未配置 peer: 一律 False
+    import json as _json
+    from aulos.web import server_settings as ss
+    p = remote_peer.SETTINGS_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}", encoding="utf-8")
+    assert asyncio.run(remote_peer.is_remote(REMOTE_SID)) is False

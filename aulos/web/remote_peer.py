@@ -24,7 +24,7 @@ from aulos.config import SETTINGS_FILE
 
 log = logging.getLogger("aulos.remote_peer")
 
-_LIST_TTL = 5.0        # 远端会话列表缓存秒数(侧栏轮询频率量级)
+_LIST_TTL = 15.0       # 远端会话列表缓存秒数(远端轮询频率量级; 过期踢后台刷新, 永不阻塞请求)
 _LIST_TIMEOUT = aiohttp.ClientTimeout(total=4.0)   # 列表拉取超时: 失败即降级纯本地, 不拖慢首屏
 _STALE_TTL = 60.0      # 刷新失败后旧列表最长保留时长, 过后从侧栏剔除
 _PROXY_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=5)
@@ -182,23 +182,6 @@ class _FutureDone:
         return self._f.done()
 
 
-async def _refresh_once() -> None:
-    """等待一次列表刷新完成(去重: 复用在途任务)。供 is_remote 有界等待。
-
-    _task 可能是 asyncio.Task(主 loop 内踢发)或 _FutureDone(线程池经
-    run_coroutine_threadsafe 投递)——后者不能 shield, 轮询等完成。"""
-    t = _cache._task
-    if t is not None and not t.done():
-        if isinstance(t, _FutureDone):
-            while not t.done():
-                await asyncio.sleep(0.05)
-            return
-        await asyncio.shield(t)
-        return
-    _cache._task = asyncio.get_running_loop().create_task(_cache._refresh())
-    await asyncio.shield(_cache._task)
-
-
 def remote_sessions_sync() -> list:
     """远端会话列表(缓存优先, 过期后台刷新)。失败/未配置 → 空列表。"""
     return _cache.get()
@@ -230,19 +213,23 @@ def remote_sessions(wait_first: bool = False, timeout: float = 2.0) -> list:
 async def is_remote(sid: str, timeout: float = 6.0) -> bool:
     """sid 是否属于远端实例。分流短路用, 处处都在 async 处理器内。
 
-    未命中且缓存过期/为空时, 有界等待一次刷新再判——覆盖"进程刚启动、
-    首次列表还在路上, 用户已点开远端会话"的时序。远端不可达时按 False
-    处理(退回本地语义, 本地 handler 自然 404)。
+    **纯读缓存, 永不阻塞**: 命中远端 id 集合 → True; 否则立即 False
+    (踢一个后台刷新供后续请求使用)。此前实现会在未命中时同步等一次
+    远端列表拉取(最长 timeout 秒)——9 个热点端点(messages/WS/rename/
+    archive/pin/workdir/delete/allow-rules/permissions)每个本地会话
+    请求都可能被远端 RTT 拖住, 走慢速隧道(UU 映射等)时整页卡顿。
+    代价: 进程刚启动、首次列表还在路上的几百毫秒窗口内, 点开远端会话
+    会落回本地语义 404——远端列表由 /api/sessions 的首屏 wait_first
+    兜底(侧栏先于一切交互渲染), 实际影响可忽略。
     """
-    if sid and sid in _cache.ids:
+    if not sid:
+        return False
+    if sid in _cache.ids:
         return True
     if load_peer() is None:
         return False
-    try:
-        await asyncio.wait_for(_refresh_once(), timeout=timeout)
-    except (asyncio.TimeoutError, Exception):
-        return False
-    return sid in _cache.ids
+    _cache.get()   # TTL 过期则踢后台刷新(不等待), 供后续请求命中
+    return False
 
 
 # ---------------------------------------------------------------------------
