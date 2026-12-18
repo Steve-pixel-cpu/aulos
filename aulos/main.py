@@ -50,6 +50,7 @@ from aulos.tools import (ToolRegistry, bash_tool, edit_file_tool, glob_tool,
                    git_bash_unavailable_reason)
 from aulos.agent_tools import AGENT_TOOL_SPECS, get_orchestrator, register_agent_tools
 from aulos.browser_tools import BROWSER_TOOL_SPECS, register_browser_tools
+from aulos.search_index import SEARCH_TOOL_SPECS, register_search_tools
 from aulos.radio.music import MUSIC_PLAY_SPEC, music_play_tool
 from aulos.memory.tools import (MEMORY_TOOL_SPECS, memory_write_tool,
                           memory_update_tool, memory_delete_tool,
@@ -434,7 +435,7 @@ _TOOLS_BASE = [bash_spec, read_file_spec, write_file_spec, edit_file_spec,
                present_plan_spec, _todo_spec, MUSIC_PLAY_SPEC]
 
 TOOLS = (_TOOLS_BASE + [powershell_spec] if _ON_WINDOWS else _TOOLS_BASE) \
-    + MEMORY_TOOL_SPECS + BROWSER_TOOL_SPECS + AGENT_TOOL_SPECS
+    + MEMORY_TOOL_SPECS + BROWSER_TOOL_SPECS + SEARCH_TOOL_SPECS + AGENT_TOOL_SPECS
 
 
 # --- 终端视觉规范: 调色板移至 aulos/render.py(单一来源), 这里只 re-export ---
@@ -1321,6 +1322,7 @@ TOOL_REQUIREMENTS = {
     "browser_navigate": READ_ONLY_MODE,  # 打开页面（不写本地, 副作用在被测站）
     "browser_snapshot": READ_ONLY_MODE,  # 读页面结构/文本
     "browser_console": READ_ONLY_MODE,   # 读 console/JS 报错
+    "session_search": READ_ONLY_MODE,    # 检索本地会话历史, 纯只读
     "browser_click": WORKSPACE_WRITE_MODE,     # 改被测系统状态（登录/下单）
     "browser_type": WORKSPACE_WRITE_MODE,      # 填表单
     "browser_press": WORKSPACE_WRITE_MODE,     # 键盘操作可触发表单提交
@@ -1369,6 +1371,7 @@ def build_registry(mcp_servers: Optional[list] = None,
         name="memory_delete", handler=memory_delete_tool)
     registry = register_agent_tools(registry)
     registry = register_browser_tools(registry)
+    registry = register_search_tools(registry)
 
     if mcp_servers:
         _attach_mcp_tools(registry, mcp_servers)

@@ -265,6 +265,74 @@ class SessionStore:
         except OSError:
             return 0.0
 
+    # --- 索引器接口（search_index 用; 与 _search_text_cache 共享缓存） ---
+
+    @property
+    def storage_dir(self) -> Path:
+        """会话 JSONL 目录（索引库等派生数据按此定位, 测试随之隔离）。"""
+        return self._storage_dir
+
+    def session_search_text(self, session_id: str) -> str:
+        """会话可搜正文（供倒排索引构建; 复用线性扫描的 mtime 缓存）。"""
+        return self._session_search_text(self._session_path(session_id))
+
+    def session_file_key(self, session_id: str) -> Optional[tuple[int, int]]:
+        """会话文件的 (mtime_ns, size) 对账键; 文件不存在返回 None。
+        追加式写入必改 mtime/size → 增量索引据此识别变更。"""
+        try:
+            st = self._session_path(session_id).stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def session_index_parts(self, session_id: str) -> tuple[str, str, float, float]:
+        """(正文, 工具I/O, 首条消息ts, 末条消息ts), 供 FTS 索引。
+        ts 为 epoch 秒——日期过滤的锚点。用消息自身的 timestamp 而非文件
+        mtime: 后台进程（session_memory 消化/compact/恢复续写）会在会话
+        结束数天后追加文件, mtime 被推到完全无关的日期上（2026-12-18
+        实测: from+to 组合三种坏法全部源于此）。"""
+        parts_t: list[str] = []
+        parts_a: list[str] = []
+        first_ts: Optional[float] = None
+        last_ts: Optional[float] = None
+        for entry in self._read_entries(self._session_path(session_id)):
+            if not isinstance(entry, StorageEntry):
+                continue
+            try:
+                msg = Message.model_validate(entry.message)
+            except ValidationError:
+                continue
+            if entry.timestamp:
+                try:
+                    ts = datetime.fromisoformat(entry.timestamp).timestamp()
+                    if first_ts is None:
+                        first_ts = ts
+                    if last_ts is None or ts > last_ts:
+                        last_ts = ts
+                except ValueError:
+                    pass
+            for block in msg.content:
+                if isinstance(block, TextContentBlock):
+                    parts_t.append(block.text)
+                elif block.type == "tool_use":
+                    parts_a.append(str(getattr(block, "input", "") or ""))
+                elif block.type == "tool_result":
+                    parts_a.append(str(getattr(block, "output", "") or ""))
+                elif block.type == "file":
+                    parts_t.append(f"{block.name} {block.text}")
+        return ("\n".join(parts_t), "\n".join(parts_a),
+                first_ts or 0.0, last_ts or 0.0)
+
+    def session_summary_text(self, session_id: str) -> str:
+        """最近一条 Session Memory 摘要（无记录/空返回 ""）。
+        不做恢复时的消息链对齐校验——索引用途只要"这会话聊过什么"的
+        浓缩文本, 摘要哪怕轻微错位也远比没有干净。"""
+        latest = ""
+        for entry in self._read_entries(self._session_path(session_id)):
+            if isinstance(entry, SessionMemoryRecord) and entry.summary:
+                latest = entry.summary
+        return latest
+
     def delete_session(self, session_id: str) -> None:
         """删除会话（消息 + 命名记录同在一个 JSONL，删文件即可）。文件不存在抛 KeyError。"""
         file_path = self._session_path(session_id)

@@ -3153,6 +3153,200 @@ function pollBrowserStatus(kind) {
     });
   }
 }
+/* ---------- 设置 → 行为: 全文搜索（jieba 分词 + 索引状态） ----------
+ * 后端 /api/search/*: 分词器懒安装与索引重建都跑在后台线程, 这里轮询
+ * /api/search/status 更新两行状态（分词器一行、索引一行）。终止态判定
+ * 显式列 done/error/idle——error 时 kind 仍驻留, 只看 kind 会死轮询。 */
+let _searchStatusPoll = null;
+let _searchBgPoll = null;
+const _SEARCH_JOB_IDLE = ["done", "error", "idle"];
+
+function renderSearchStatus(st) {
+  const jText = $("jieba-status-text");
+  const jBtn = $("btn-jieba-install");
+  const jLabel = $("jieba-install-label");
+  const jUn = $("btn-jieba-uninstall");
+  const jUnLabel = $("jieba-uninstall-label");
+  const sText = $("search-status-text");
+  const rBtn = $("btn-search-reindex");
+  const rLabel = $("search-reindex-label");
+  if (!jText || !jBtn || !jLabel || !sText || !rBtn) return;
+  if (!st) {   // 请求失败: 保持初始文案, 不误报也不放开按钮
+    jBtn.disabled = true;
+    if (jUn) jUn.hidden = true;
+    rBtn.disabled = true;
+    return;
+  }
+  const job = st.install_job || {};
+  const jBusy = !!job.kind && !_SEARCH_JOB_IDLE.includes(job.phase);
+  const uninstalling = job.kind === "uninstall";
+  const bg = st.background || {};
+  const building = bg.phase === "building";
+  // 分词器一行
+  if (jUn) {
+    jUn.hidden = st.tokenizer !== "jieba" || (jBusy && !uninstalling);
+    jUn.disabled = jBusy;
+    if (jUnLabel) jUnLabel.textContent = uninstalling ? t("index.t226") : t("index.t224");
+  }
+  if (jBusy) {
+    jBtn.hidden = uninstalling;
+    jBtn.disabled = true;
+    jLabel.textContent = t("index.t218");
+    const pct = job.percent != null ? " " + job.percent + "%" : "";
+    jText.textContent = (uninstalling ? t("index.t226") : t("index.t218")) + pct;
+  } else if (st.tokenizer === "jieba") {
+    jBtn.hidden = true;
+    jText.textContent = t("index.t234");
+  } else {
+    jBtn.hidden = false;
+    jBtn.disabled = false;
+    jLabel.textContent = t("index.t230");
+    jText.textContent = (job.phase === "error" && job.error)
+      ? t("index.t233") + " (" + job.error + ")" : t("index.t233");
+  }
+  // 索引一行
+  rBtn.disabled = building || jBusy;
+  rLabel.textContent = building ? t("index.t236") : t("index.t232");
+  sText.textContent = building
+    ? t("index.t236") + " " + (bg.built || 0) + "/" + (bg.total || st.sessions_total || 0)
+    : t("index.t235", { p0: st.sessions_indexed != null ? st.sessions_indexed : 0,
+                        p1: st.sessions_total != null ? st.sessions_total : 0 });
+}
+
+async function fetchSearchStatus() {
+  try {
+    const r = await fetch("/api/search/status");
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function loadSearchStatus() {
+  const st = await fetchSearchStatus();
+  renderSearchStatus(st);
+  // 刷新/重开设置页时任务还在跑就接着轮询（否则进度停在快照上）
+  const job = (st && st.install_job) || {};
+  if (job.kind && !_SEARCH_JOB_IDLE.includes(job.phase)) pollSearchJob(job.kind);
+  else if ((st && st.background || {}).phase === "building") pollSearchBg();
+}
+
+function pollSearchJob(kind) {
+  if (_searchStatusPoll) return;
+  const step = async () => {
+    _searchStatusPoll = null;
+    const st = await fetchSearchStatus();
+    if (!st) return;
+    renderSearchStatus(st);
+    const job = st.install_job || {};
+    if (job.kind && !_SEARCH_JOB_IDLE.includes(job.phase)) {
+      _searchStatusPoll = setTimeout(step, 700);
+      return;
+    }
+    if (job.phase === "error") {
+      toast(t("app.174") + (job.error || ""));
+    } else {
+      toast(t(kind === "uninstall" ? "app.183" : "app.182"));
+      // 分词器变化后端不主动重建（等下次搜索才触发）——这里主动踢一轮,
+      // 否则装完 jieba 索引停在"已清空"状态, 要等用户搜一次才回来
+      fetch("/api/search/reindex", { method: "POST" }).catch(() => {});
+    }
+    pollSearchBg();   // 卸载/安装后的按需重建: 接着盯索引状态
+  };
+  _searchStatusPoll = setTimeout(step, 400);
+}
+
+function pollSearchBg() {
+  if (_searchBgPoll) return;
+  const step = async () => {
+    _searchBgPoll = null;
+    const st = await fetchSearchStatus();
+    if (!st) return;
+    renderSearchStatus(st);
+    const bg = st.background || {};
+    if (bg.phase === "building") {
+      _searchBgPoll = setTimeout(step, 700);
+      return;
+    }
+    if (bg.phase === "error") toast(t("app.174") + (bg.error || ""));
+  };
+  _searchBgPoll = setTimeout(step, 500);
+}
+
+{
+  const jBtn = $("btn-jieba-install");
+  if (jBtn) {
+    jBtn.addEventListener("click", async () => {
+      jBtn.disabled = true;
+      try {
+        const r = await fetch("/api/search/tokenizer/install", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.174") + (err.detail || r.status));
+          jBtn.disabled = false;
+          return;
+        }
+        const body = await r.json().catch(() => ({}));
+        if (body.status) {
+          renderSearchStatus({ tokenizer: body.status.tokenizer,
+                               install_job: body.status, background: {} });
+        }
+        pollSearchJob("install");
+      } catch (e) {
+        toast(t("app.174") + e.message);
+        jBtn.disabled = false;
+      }
+    });
+  }
+
+  const jUn = $("btn-jieba-uninstall");
+  if (jUn) {
+    jUn.addEventListener("click", async () => {
+      const ok = await confirmDialog(t("index.t237"), {
+        okText: t("index.t224"), danger: true,
+      });
+      if (!ok) return;
+      jUn.disabled = true;
+      try {
+        const r = await fetch("/api/search/tokenizer/uninstall", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.178") + (err.detail || r.status));
+          jUn.disabled = false;
+          return;
+        }
+        pollSearchJob("uninstall");
+      } catch (e) {
+        toast(t("app.178") + e.message);
+        jUn.disabled = false;
+      }
+    });
+  }
+
+  const rBtn = $("btn-search-reindex");
+  if (rBtn) {
+    rBtn.addEventListener("click", async () => {
+      rBtn.disabled = true;
+      try {
+        const r = await fetch("/api/search/reindex", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.174") + (err.detail || r.status));
+          rBtn.disabled = false;
+          return;
+        }
+        toast(t("app.184"));
+        const body = await r.json().catch(() => ({}));
+        if (body.status) renderSearchStatus(body.status);
+        pollSearchBg();
+      } catch (e) {
+        toast(t("app.174") + e.message);
+        rBtn.disabled = false;
+      }
+    });
+  }
+}
 /* ---------- 设置 → 模型: 辅助模型（utilityProvider） ----------
  * 压缩摘要/会话记忆摘要/自动命名等"整理型"调用专用。独立端点读写原始
  * 设置（不含供应商 key），保存后服务端即时重建 utility client。

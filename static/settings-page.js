@@ -965,6 +965,7 @@ function openSettings() {
   if (state.serverMaxIter != null) $("set-max-iter").value = String(state.serverMaxIter);
   syncBrowserVisibilityControls();   // 浏览器可见性: 回显状态值, 未加载过给安全默认
   loadBrowserStatus();               // 浏览器工具运行时状态（失败静默）
+  loadSearchStatus();                // 全文搜索: 分词器 + 索引状态（失败静默）
   loadProviders().then(renderProviderSettings);   // 拉取供应商配置并渲染
   loadMcpServers().then(renderMcpSettings);       // 拉取 MCP 配置与连接状态并渲染
   renderAllowlistSettings();                      // 拉取命令白名单并渲染

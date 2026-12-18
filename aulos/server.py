@@ -2654,11 +2654,14 @@ async def api_read_file(path: str = "", workdir: str = ""):
 
 @app.get("/api/sessions/search")
 async def api_search_sessions(q: str = ""):
-    """会话全文搜索: 扫消息正文, 返回 {会话id: [摘录...]}。
-    空查询返回空对象, 前端回落标题过滤。文件 IO 阻塞, 丢线程池跑
-    不卡事件循环（量级: 几十 MB 全扫百来毫秒, 有 mtime 缓存兜底）。"""
+    """会话全文搜索: FTS5 倒排索引（毫秒级 + 相关性排序）, 返回
+    {会话id: [摘录...]}——契约与旧线性扫描完全一致, 前端零改动。
+    索引未就绪时回落 store.search_sessions 旧行为（首次使用踢后台
+    建索引, 建完自动切 FTS）。文件 IO 阻塞, 丢线程池跑不卡事件循环。"""
     import anyio
-    return await anyio.to_thread.run_sync(store.search_sessions, q)
+
+    from aulos.search_index import search_sessions_fts
+    return await anyio.to_thread.run_sync(search_sessions_fts, store, q)
 
 
 @app.get("/api/sessions/{session_id}/messages")
@@ -2800,6 +2803,7 @@ import aulos.web.server_bilibili  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_stats  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_settings  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_browser  # noqa: E402,F401  import 即挂路由
+import aulos.web.server_search  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_policy  # noqa: E402,F401  import 即挂路由
 
 # --- re-export 拆分域的全部共享名: 既有 `from server import X` 调用点
