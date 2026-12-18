@@ -777,31 +777,31 @@ async def api_remote_instance_test(request: dict):
                                 detail=t("server_settings.047"))
         url, token = peer.base, peer.token
     try:
-        async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=6)) as s:
-            async with s.get(f"{url}/api/ping",
-                             headers={"x-aulos-token": token}) as r:
-                if r.status == 403:
-                    return {"ok": False, "status": 403,
-                            "detail": t("server_settings.049")}
-                if r.status != 200:
-                    return {"ok": False, "status": r.status,
-                            "detail": t("server_settings.050", {"p0": r.status})}
-                body = await r.json(content_type=None)
-            if not isinstance(body, dict) or body.get("app") != "aulos":
-                return {"ok": False, "detail": t("server_settings.051")}
-            # 再探会话列表, 顺带回带会话数(失败不算致命, ping 已证明可达)
-            count = None
-            try:
-                async with s.get(f"{url}/api/sessions",
-                                 headers={"x-aulos-token": token}) as r2:
-                    if r2.status == 200:
-                        d2 = await r2.json(content_type=None)
-                        count = len(d2.get("sessions") or [])
-            except Exception:
-                pass
-            return {"ok": True,
-                    "detail": t("server_settings.052",
-                                {"p0": count if count is not None else "?"})}
+        from aulos.web.remote_peer import _shared_session
+        s = _shared_session()
+        async with s.get(f"{url}/api/ping",
+                         headers={"x-aulos-token": token}) as r:
+            if r.status == 403:
+                return {"ok": False, "status": 403,
+                        "detail": t("server_settings.049")}
+            if r.status != 200:
+                return {"ok": False, "status": r.status,
+                        "detail": t("server_settings.050", {"p0": r.status})}
+            body = await r.json(content_type=None)
+        if not isinstance(body, dict) or body.get("app") != "aulos":
+            return {"ok": False, "detail": t("server_settings.051")}
+        # 再探会话列表, 顺带回带会话数(失败不算致命, ping 已证明可达)
+        count = None
+        try:
+            async with s.get(f"{url}/api/sessions",
+                             headers={"x-aulos-token": token}) as r2:
+                if r2.status == 200:
+                    d2 = await r2.json(content_type=None)
+                    count = len(d2.get("sessions") or [])
+        except Exception:
+            pass
+        return {"ok": True,
+                "detail": t("server_settings.052",
+                            {"p0": count if count is not None else "?"})}
     except Exception as e:
         return {"ok": False, "detail": t("server_settings.048", {"p0": e})}

@@ -2817,9 +2817,16 @@ async def _register_main_loop() -> None:
     set_main_loop(asyncio.get_running_loop())
 
 
+async def _close_remote_session() -> None:
+    """进程退出时释放联邦共享连接池。"""
+    from aulos.web.remote_peer import aclose_shared_session
+    await aclose_shared_session()
+
+
 app.router.add_event_handler("startup", _startup_maintenance)
 app.router.add_event_handler("startup", _start_daily_stream_prune)
 app.router.add_event_handler("startup", _register_main_loop)
+app.router.add_event_handler("shutdown", _close_remote_session)
 
 
 @app.get("/api/plans")

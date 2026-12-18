@@ -27,6 +27,15 @@ LOCAL_SID = "20260101-020202"
 # 夹具: 隔离缓存 + 本地 store 干净环境
 # ------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _reset_shared_session():
+    """共享 ClientSession 绑定创建它的 loop; 测试每用例换新 loop,
+    上一用例的残留单例会让 aiohttp 报跨 loop 使用。"""
+    remote_peer._session = None
+    yield
+    remote_peer._session = None
+
+
 @pytest.fixture()
 def fresh_cache(monkeypatch):
     """换掉模块级列表缓存, 防止用例间串扰; 无网络刷新。"""
