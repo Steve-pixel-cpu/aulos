@@ -28,6 +28,9 @@ const $ = id => document.getElementById(id);
 const state = {
   sessionId: null,          // 当前"可见"的会话 id（null = 草稿/无）
   sessions: [],             // 全量会话列表（loadSessions 填充）
+  sessionsLoaded: false,    // 首次列表响应已到达（渐进首屏加载态判定）
+  sessionsLoading: false,   // 本地会话元数据仍在后台渐进扫描（自动轮询补齐）
+  remoteLoading: false,     // 远端实例首次会话列表在后台拉取（不阻塞本地首屏）
   sideTab: "project",       // 侧栏列表模式: project | group
   archiveView: false,       // 归档视图开关（不持久化, 刷新回主列表）
   draft: false,             // 草稿态: 已点"新建"但还没发首条消息（不建条目）
@@ -36,6 +39,8 @@ const state = {
   draftDir: null,           // 草稿态预选的项目目录（侧栏项目行 + 进入时带上）
   draftMode: null,          // 草稿态预选的权限模式: 建会话后先于首条消息下发
   draftPlan: null,          // 草稿态预选的计划开关（与 draftMode 配对下发）
+  draftRemote: null,        // 草稿态目标远端实例: 远程分组"+"新建任务时带上, 首条消息在远端建会话
+  draftRemoteModel: null,   // 草稿态预选的远端模型（provider|model, WS 首条消息前下发）
   serverWorkspace: null,    // 服务进程工作区名（无会话目录时的兜底展示）
   // 三设置的全局默认值（loadSettings 从 /api/settings 填充）: 无自己覆盖值的
   // 会话/草稿态, 下拉框回落到这里——否则会残留上一个会话的显示值,
@@ -44,6 +49,10 @@ const state = {
   runs: {},                 // sessionId → 运行态（多会话并行: 各自 WS/流式指针/审批）
   llmStatus: { ok: null, detail: "" },  // 后端↔大模型服务连通态（llm_status 事件/建连快照更新）
   fulltext: null,           // 全文搜索态: { query, hits, pending, seq }（null = 无）
+  remoteInstances: [],      // 远程实例摘要: [{id, name, url, health:{state,...}}]
+  remoteProviders: new Map(), // 远端 provider 清单缓存: "id|url" -> {at,data,inflight}
+  browserStatus: null,      // 浏览器工具运行时状态（设置页「行为」分区）
+  browserJobKind: null,     // 最近一次任务: playwright | chromium | uninstall（决定完成提示）
 };
 
 /* 一个会话的运行态。多会话并行的核心: 每个会话有自己的 WebSocket、
@@ -563,6 +572,164 @@ function decorateCode(root, streaming = false) {
   });
 }
 
+/* Markdown 内联图标(2026-12-17): 模型爱输出的彩色 emoji(🔥 ✅ 1️⃣ …)和界面
+ * 的单色线性图标语言不搭。渲染后把常见 emoji 换成同一套描边 SVG
+ * (currentColor; 仅 ok/err/warn 用语义色), 数字 keycap 变成中性数字徽标;
+ * 未收录的 emoji 退化为去饱和的 .md-emoji。跳过代码区, 幂等(替换后无 emoji 文本)。 */
+/* 图标集: Lucide (ISC) 24x24 2px 圆头描边, 与界面图标同语言;
+ * inner 内容剔除根节点属性, 由 mdEmojiNode 统一包 stroke=currentColor 的 svg */
+const MD_ICO_PATHS = {
+  check: '<path d="M20 6 9 17l-5-5" />',
+  checkCircle: '<circle cx="12" cy="12" r="11" fill="currentColor" stroke="none"/><path d="M7.2 12.4l3.2 3 6.2-6.4" fill="none" stroke="#fff" stroke-width="2.6"/>',
+  xCircle: '<circle cx="12" cy="12" r="10" /> <path d="m15 9-6 6" /> <path d="m9 9 6 6" />',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /> <path d="M12 9v4" /> <path d="M12 17h.01" />',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />',
+  zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />',
+  bulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" /> <path d="M9 18h6" /> <path d="M10 22h4" />',
+  target: '<circle cx="12" cy="12" r="10" /> <circle cx="12" cy="12" r="6" /> <circle cx="12" cy="12" r="2" />',
+  arrowUpRight: '<path d="M7 7h10v10" /> <path d="M7 17 17 7" />',
+  star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" />',
+  sparkle: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" /> <path d="M20 3v4" /> <path d="M22 5h-4" /> <path d="M4 17v2" /> <path d="M5 18H3" />',
+  pin: '<path d="M12 17v5" /> <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />',
+  edit: '<path d="M12 20h9" /> <path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" />',
+  chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16" /> <path d="M18 17V9" /> <path d="M13 17V5" /> <path d="M8 17v-3" />',
+  trendingUp: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17" /> <polyline points="16 7 22 7 22 13" />',
+  trendingDown: '<polyline points="22 17 13.5 8.5 8.5 13.5 2 7" /> <polyline points="16 17 22 17 22 11" />',
+  search: '<circle cx="11" cy="11" r="8" /> <path d="m21 21-4.3-4.3" />',
+  tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />',
+  bug: '<path d="m8 2 1.88 1.88" /> <path d="M14.12 3.88 16 2" /> <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" /> <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" /> <path d="M12 20v-9" /> <path d="M6.53 9C4.6 8.8 3 7.1 3 5" /> <path d="M6 13H2" /> <path d="M3 21c0-2.1 1.7-3.9 3.8-4" /> <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" /> <path d="M22 13h-4" /> <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /> <path d="M14 2v4a2 2 0 0 0 2 2h4" /> <path d="M10 9H8" /> <path d="M16 13H8" /> <path d="M16 17H8" />',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /> <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />',
+  message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />',
+  clock: '<circle cx="12" cy="12" r="10" /> <polyline points="12 6 12 12 16 14" />',
+  calendar: '<path d="M8 2v4" /> <path d="M16 2v4" /> <rect width="18" height="18" x="3" y="4" rx="2" /> <path d="M3 10h18" />',
+  arrowRight: '<path d="M5 12h14" /> <path d="m12 5 7 7-7 7" />',
+  arrowLeft: '<path d="m12 19-7-7 7-7" /> <path d="M19 12H5" />',
+  arrowUp: '<path d="m5 12 7-7 7 7" /> <path d="M12 19V5" />',
+  arrowDown: '<path d="M12 5v14" /> <path d="m19 12-7 7-7-7" />',
+  help: '<circle cx="12" cy="12" r="10" /> <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /> <path d="M12 17h.01" />',
+  info: '<circle cx="12" cy="12" r="10" /> <path d="M12 16v-4" /> <path d="M12 8h.01" />',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0" /> <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2" /> <path d="M7 11V7a5 5 0 0 1 10 0v4" />',
+  trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" /> <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" /> <path d="M4 22h16" /> <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" /> <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" /> <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />',
+  globe: '<circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <path d="M2 12h20" />',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" />',
+  bot: '<path d="M12 8V4H8" /> <rect width="16" height="12" x="4" y="8" rx="2" /> <path d="M2 14h2" /> <path d="M20 14h2" /> <path d="M15 13v2" /> <path d="M9 13v2" />',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />',
+  rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" /> <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" /> <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" /> <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" />',
+  brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" /> <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" /> <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" /> <path d="M17.599 6.5a3 3 0 0 0 .399-1.375" /> <path d="M6.003 5.125A3 3 0 0 0 6.401 6.5" /> <path d="M3.477 10.896a4 4 0 0 1 .585-.396" /> <path d="M19.938 10.5a4 4 0 0 1 .585.396" /> <path d="M6 18a4 4 0 0 1-1.967-.516" /> <path d="M19.967 17.484A4 4 0 0 1 18 18" />',
+  compass: '<path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z" /> <circle cx="12" cy="12" r="10" />',
+  dot: '<circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/>',
+};
+const MD_EMOJI = {
+  "✅": ["checkCircle", "ok"], "☑": ["checkCircle", "ok"], "✔": ["check", "ok"],
+  "❌": ["xCircle", "err"], "✖": ["xCircle", "err"], "❎": ["xCircle", "err"],
+  "⚠": ["alert", "warn"], "❗": ["alert", "warn"], "‼": ["alert", "warn"], "💥": ["zap", "warn"],
+  "🔥": ["flame", ""],
+  "⚡": ["zap", ""],
+  "💡": ["bulb", ""],
+  "🧠": ["brain", ""],
+  "🎯": ["target", ""], "🧭": ["compass", ""],
+  "🚀": ["rocket", ""],
+  "⭐": ["star", ""], "🌟": ["star", ""], "🏆": ["trophy", ""], "🥇": ["trophy", ""], "🏅": ["trophy", ""],
+  "✨": ["sparkle", ""], "🎉": ["sparkle", ""], "🎊": ["sparkle", ""],
+  "📌": ["pin", ""], "📍": ["pin", ""],
+  "📝": ["edit", ""], "✍": ["edit", ""],
+  "📊": ["chart", ""], "📈": ["trendingUp", ""], "📉": ["trendingDown", ""],
+  "🔍": ["search", ""], "🔎": ["search", ""],
+  "🛠": ["tool", ""], "🔧": ["tool", ""], "⚙": ["tool", ""],
+  "🐛": ["bug", ""], "🪲": ["bug", ""],
+  "📁": ["folder", ""], "📂": ["folder", ""], "🗂": ["folder", ""],
+  "📄": ["file", ""], "📃": ["file", ""], "📑": ["file", ""], "📋": ["file", ""], "🧾": ["file", ""],
+  "🔗": ["link", ""], "📎": ["link", ""],
+  "💬": ["message", ""], "💭": ["message", ""], "📢": ["message", ""],
+  "⏰": ["clock", ""], "⏳": ["clock", ""], "⏱": ["clock", ""],
+  "📅": ["calendar", ""], "📆": ["calendar", ""], "🗓": ["calendar", ""],
+  "👉": ["arrowRight", ""], "➡": ["arrowRight", ""],
+  "👈": ["arrowLeft", ""], "⬅": ["arrowLeft", ""],
+  "⬆": ["arrowUp", ""], "🔼": ["arrowUp", ""],
+  "⬇": ["arrowDown", ""], "🔽": ["arrowDown", ""],
+  "🔴": ["dot", "err"], "🟢": ["dot", "ok"], "🟡": ["dot", "warn"], "🟠": ["dot", "warn"],
+  "🔵": ["dot", ""], "🟣": ["dot", ""], "⚪": ["dot", ""], "⚫": ["dot", ""],
+  "❓": ["help", ""], "❔": ["help", ""], "ℹ": ["info", ""],
+  "🔔": ["bell", ""], "🔕": ["bell", ""],
+  "🔒": ["lock", ""], "🔐": ["lock", ""], "🔏": ["lock", ""], "🔓": ["lock", ""],
+  "🌐": ["globe", ""],
+  "💻": ["monitor", ""], "🖥": ["monitor", ""],
+  "🤖": ["bot", ""],
+  "🛡": ["shield", ""],
+};
+let MD_EMOJI_LOOKUP = null;
+let MD_EMOJI_RE = null;
+function mdEmojiRegex() {
+  if (MD_EMOJI_RE) return MD_EMOJI_RE;
+  MD_EMOJI_LOOKUP = {};
+  const parts = [];
+  for (const raw of Object.keys(MD_EMOJI)) {
+    const key = raw.replace(/\uFE0F/g, "");
+    if (MD_EMOJI_LOOKUP[key]) continue;
+    MD_EMOJI_LOOKUP[key] = MD_EMOJI[raw];
+    parts.push(Array.from(key).map(c =>
+      c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\uFE0F?").join(""));
+  }
+  parts.sort((a, b) => b.length - a.length);
+  MD_EMOJI_RE = new RegExp(
+    "([0-9#*])\\uFE0F?\\u20E3|" + parts.join("|") +
+    "|\\p{Emoji_Presentation}(?:\\uFE0F|\\u200D\\uFE0F?\\p{Emoji_Presentation})*", "gu");
+  return MD_EMOJI_RE;
+}
+function mdEmojiNode(doc, m) {
+  if (m[1] !== undefined) {   // keycap 序号 1️⃣ → 中性数字徽标
+    const num = doc.createElement("span");
+    num.className = "md-num";
+    num.textContent = m[1];
+    return num;
+  }
+  const raw = m[0];
+  const info = MD_EMOJI_LOOKUP && MD_EMOJI_LOOKUP[raw.replace(/\uFE0F/g, "")];
+  const span = doc.createElement("span");
+  if (info) {
+    span.className = "md-ico" + (info[1] ? " md-ico-" + info[1] : "");
+    span.setAttribute("aria-hidden", "true");
+    span.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      (MD_ICO_PATHS[info[0]] || MD_ICO_PATHS.sparkle) + '</svg>';
+    return span;
+  }
+  span.className = "md-emoji";
+  span.textContent = raw;
+  return span;
+}
+function decorateMdIcons(root) {
+  if (!root || !root.ownerDocument) return;
+  const doc = root.ownerDocument;
+  const re = mdEmojiRegex();
+  const walker = doc.createTreeWalker(root, 4, {
+    acceptNode(node) {
+      const p = node.parentElement;
+      if (!p || p.closest("pre, code, kbd, samp, script, style, .md-ico, .md-num, .md-emoji")) return 2;
+      return 1;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    if (!text) continue;
+    re.lastIndex = 0;
+    let m, last = 0, out = null;
+    while ((m = re.exec(text))) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      if (!out) out = [];
+      if (m.index > last) out.push(doc.createTextNode(text.slice(last, m.index)));
+      out.push(mdEmojiNode(doc, m));
+      last = m.index + m[0].length;
+    }
+    if (!out) continue;
+    if (last < text.length) out.push(doc.createTextNode(text.slice(last)));
+    node.replaceWith(...out);
+  }
+}
 /* 表格外包滚动容器: 宽表(时间线/对比表)不再撑破气泡, 窄表不受影响。
  * data-dec 幂等, 流式重渲染重复调用不会套双层 wrapper */
 function decorateTables(root) {
@@ -575,6 +742,7 @@ function decorateTables(root) {
     tb.replaceWith(wrap);
     wrap.appendChild(tb);
   });
+  decorateMdIcons(root);
   decorateFileRefs(root);
 }
 
@@ -625,6 +793,7 @@ const FILE_EXT_META = {
   hpp: { tag: "H+", cls: "ext-ts", lang: "cpp" },
   sql: { tag: "SQ", cls: "ext-css", lang: "sql" },
   nsh: { tag: ">_", cls: "ext-sh", lang: "plaintext" },
+  nsi: { tag: "NS", cls: "ext-md", lang: "plaintext" },
 };
 
 function parseFileTarget(raw) {
@@ -675,12 +844,17 @@ function makeFileRefBadge(ext) {
 
 /* 会话 workdir 树内判定: 与服务端 /api/file 同口径(20261210 权限收敛)。
  * 树外的文件名不渲染成链接——点了必然 404/403, 与其给个死链接不如纯文本。
- * 相对路径(不含盘符/不以 / 开头)天然树内, 直接放行交给服务端解析。 */
+ * 相对路径、以及站点根相对的 /static/app.css 都交给服务端按 workdir 解析
+ * (20261215: 后者此前被当成盘符绝对路径, 点了 403)。
+ * ~/... 家目录引用、通配符/占位符不是可打开文件, 不渲染。 */
 function fileRefInWorkdir(parsedPath) {
   const wd = activeSessionWorkdir();
   if (!wd) return false;   // 会话无 workdir: 服务端也会 400, 不给链接
   const p = parsedPath.replace(/^file:\/\/\//, "").replace(/^file:\/\//, "");
-  if (!/^[A-Za-z]:[\\/]/.test(p) && !p.startsWith("/")) return true;   // 相对路径
+  if (p.startsWith("~")) return false;            // 家目录引用必然在树外
+  if (/[*?<>]/.test(p)) return false;             // 通配/占位符(如 *.py、<id>.md)
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(p)) return false;   // .. 越界必然 403
+  if (!/^[A-Za-z]:[\\/]/.test(p)) return true;    // 相对路径或站点根路径
   try {
     const norm = (s) => s.replace(/[\\/]+/g, "/").replace(/[\\/]$/, "").toLowerCase();
     const w = norm(wd), t = norm(p);
@@ -1011,6 +1185,11 @@ async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
     }
     $("file-name").textContent = data.name || fallbackName;
     $("file-rel").textContent = data.rel_path || data.path || filePath;
+    if (data.matched_by === "name") {
+      // 原路径不存在, 服务端按文件名/目录片段找到了近似文件: 明确告知,
+      // 免得用户以为打开的是自己点的那个路径。
+      toast(t("app.179", { p0: data.rel_path || data.path || filePath }));
+    }
 
     let highlighted = escapeHtml(data.content || "");
     if (typeof hljs !== "undefined" && data.content && data.content.length <= 200 * 1024) {
@@ -1058,8 +1237,18 @@ async function openFilePanel(filePath, lineStart = 0, lineEnd = 0) {
   } catch (e) {
     if (seq !== _filePanelSeq) return;
     body.innerHTML = '<div class="fp-state fp-err"></div>';
-    body.querySelector(".fp-err").textContent = e && e.message ? e.message : String(e);
+    body.querySelector(".fp-err").textContent = fileErrorText(e);
   }
+}
+
+/* /api/file 的 detail 是英文原文, 面板里直接展示太生硬; 两类常见失败换成
+ * 可操作的中文说明(其余未知错误保留原文, 方便排查)。 */
+function fileErrorText(e) {
+  const raw = e && e.message ? e.message : String(e);
+  const miss = /^file not found: (.*)$/.exec(raw);
+  if (miss) return t("app.180", { p0: miss[1] });
+  if (raw === "file outside session workdir") return t("app.181");
+  return raw;
 }
 
 if ($("file-close")) $("file-close").onclick = closeFilePanel;
@@ -1160,7 +1349,7 @@ $("dir-path-input").addEventListener("keydown", ev => {
 $("dir-pick").onclick = () => {
   if (!dirBrowsePath) return;
   addProject(dirBrowsePath);
-  if (state.draft) {   // 从欢迎页打开: 选中的目录同时作为草稿的工作区
+  if (state.draft && !state.draftRemote) {   // 从欢迎页打开: 选中的目录同时作为草稿的工作区
     state.draftDir = dirBrowsePath;
     showEmptyState();
   }
@@ -1199,7 +1388,10 @@ $("doc-more").onclick = ev => {
     if (title && title !== window.displayTitle(cur)) window.renameSession(state.sessionId, title);
   });
   mkOpt(window.PIN_SMALL_SVG, cur.pinned ? "sidebar.087" : "sidebar.086", () => window.togglePin(cur));
-  mkOpt(window.ARCHIVE_BOX_SVG, "sidebar.083", () => window.setSessionArchived(cur.id, true));
+  // 远端会话不提供归档入口
+  if (!cur.remote) {
+    mkOpt(window.ARCHIVE_BOX_SVG, "sidebar.083", () => window.setSessionArchived(cur.id, true));
+  }
 };
 
 /* ============================================================
@@ -1246,9 +1438,13 @@ async function loadSessionHistory(id) {
     }
     pinnedCol = null; pinnedRun = null;
     // 悬空 tool_use 收口: 轮次早已结束的, 结果永远来不了;
-    // 仍在跑的轮次保留"运行中", 等活动流的 tool_result 按 id 配对闭合
+    // 仍在跑的轮次保留"运行中", 等活动流的 tool_result 按 id 配对闭合。
+    // .sa-card(子代理卡)豁免: 运行态由 subagent_done/回放 ok/cancel 管理
+    // ——agent_wait 收尾后 worker 可能还在跑, 回放收口不扫它
+    // (20261219: 回执置 run 后在这里被扫成 stopped, 胶囊永不出现)。
     if (!run.busy) {
-      buf.querySelectorAll('.tool-row[data-state="run"]').forEach(el => setToolState(el, "stopped"));
+      buf.querySelectorAll('.tool-row[data-state="run"]:not(.sa-card)')
+        .forEach(el => setToolState(el, "stopped"));
     }
     collapseFinishedToolGroups(buf);   // 历史回放: 已结束的分组回到默认折叠
     // 一次性换入: 摘掉占位符, 历史整体进真列; 加载中间隙实时追加的
@@ -1266,6 +1462,10 @@ async function loadSessionHistory(id) {
     if (data.subagent_streams && Object.keys(data.subagent_streams).length) {
       replaySubagentStreams(id, data.subagent_streams);
     }
+    // 回放收尾统一刷一次运行中胶囊: spawn 回执置 run 的卡在
+    // completeToolCard 时 pinnedRun 可能尚未回填/卡片时序未定,
+    // 这里全部就位后重绘一次, 胶囊(输入卡左上)才会在刷新后出现。
+    if (typeof saRenderLiveBar === "function") saRenderLiveBar();
     // selectSession 不再 await 本函数: 滚动到底在这里补——同一任务内
     // 先滚后绘制, 观感即"加载中"直接跳到最新, 无滚动过程
     if (state.sessionId === id) scrollToBottom(true);
@@ -1295,12 +1495,28 @@ function replaySubagentStreams(id, streams) {
       catch (e) { /* 单条事件坏不拖垮整段回放 */ }
     }
     // 终态: 流记录带 ok 说明 worker 已收尾(历史会话必然如此);
-    // 按现有生命周期函数置卡片绿/红 + 耗时, 与实时路径同一出口
+    // 按现有生命周期函数置卡片绿/红 + 耗时, 与实时路径同一出口。
+    // ok == null: worker 仍在跑(运行中刷新, /messages 已并入 persister
+    // 缓冲快照)——spawn 回执路径已把卡翻绿, 这里纠正回"运行中"且不喂
+    // onSubagentDone, 等 WS 的真实 done 事件翻转。
     if (s && s.ok !== null && s.ok !== undefined) {
       try { onSubagentDone({ type: "subagent_done", agent_id: agentId,
                              status: s.ok ? "completed" : "failed",
                              duration_s: s.duration_s }, id); }
       catch (e) { /* 同上 */ }
+    } else if (s && events.length) {
+      try {
+        const run = runOf(id);
+        const card = saCardOf(run, agentId);
+        if (card) {
+          card.classList.remove("sa-done-ok", "sa-done-err");
+          setToolState(card, "run");
+          if (id === state.sessionId) {
+            saRenderTabs(run);
+            saRenderLiveBar();
+          }
+        }
+      } catch (e) { /* 同上 */ }
     }
   }
 }
@@ -1310,6 +1526,8 @@ async function selectSession(id) {
   state.draft = false;
   state.draftMode = null;       // 草稿态预选的模式/计划作废: 不带到别的会话
   state.draftPlan = null;
+  state.draftRemote = null;     // 远端草稿目标作废: 会话切换即离开草稿
+  state.draftRemoteModel = null;
   state.sessionId = id;
   localStorage.setItem("xc-cur-session", id);   // 桌宠悬浮窗直连 WS 回退时用
   if (window.ctxSwitchSession) window.ctxSwitchSession(id);   // 上下文容量读数切到该会话
@@ -1338,6 +1556,7 @@ async function selectSession(id) {
   renderQueueCards();   // 待发送卡片跟随会话: 重绘为本会话的排队（无则清掉上个会话的残留）
   syncPlanPanelForActiveSession();   // 切回的会话若有未决计划: 恢复面板弹窗
   syncSaPanelForActiveSession();     // 子代理面板: 跟随当前会话恢复/收起
+  syncSaLiveBarForActiveSession();   // 运行中胶囊: 重绘为本会话的（防残留上个会话的）
   // 三设置回显: 会话运行值 → 会话列表缓存（/api/sessions 每项都带持久值/
   // 全局默认）→ 全局默认值。必须无条件 setValue: 否则下拉框残留上一个
   // 会话的显示值, 与本会话实际用的值不一致（"跟随全局"的会话尤其如此）。
@@ -1352,10 +1571,8 @@ async function selectSession(id) {
       : (s && s.plan_active) || gd.permissionPlan || false;
     modeDd.setValue(mkModeValue(base, plan));
     thinkDd.setValue(run.thinkingLevel || (s && s.thinking_level) || gd.thinkingLevel || "medium");
-    const mKey = run.modelKey
-      || (s && s.model_provider && s.model_id ? s.model_provider + "|" + s.model_id : null)
-      || gd.modelKey;
-    if (mKey) modelDd.setValue(mKey);
+    // 模型下拉与会话所属实例匹配: 本地用本地 providers, 远端用远端清单
+    applyModelDropdownForSession(s);
   }
   syncThinkingIndicator();   // 切会话必须重算: 转圈只属于"正在等待输出的那个会话"
   renderConn();
@@ -1412,8 +1629,10 @@ function renderDraftChrome() {
     sug.innerHTML = "";
     return;
   }
-  dock.innerHTML = "<button class='ws-chip' id='ws-chip'></button>";
+  dock.innerHTML = "<button class='ws-chip' id='ws-chip'></button>"
+    + (state.draftRemote ? "<button class='ws-chip remote' id='draft-remote-chip'></button>" : "");
   renderWsChip();
+  renderDraftRemoteChip();
   renderSugChips();
 }
 
@@ -1440,6 +1659,27 @@ const WS_CHEV = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" str
 function renderWsChip() {
   const chip = $("ws-chip");
   if (!chip) return;
+  /* 远端草稿: 工作目录必须在远端机器上, 禁止选本机目录。
+   * 从远端项目组"+"进入时 draftDir 是远端路径 -> 只读展示目录名;
+   * 从远端实例分组"+"进入时无目录 -> 隐藏目录 chip, 由远端校验/默认。 */
+  if (state.draft && state.draftRemote) {
+    chip.style.display = "";
+    if (state.draftDir) {
+      chip.classList.add("on", "remote-locked");
+      chip.innerHTML = FOLDER_SVG + "<span class='ws-name'></span>";
+      chip.querySelector(".ws-name").textContent = projectDisplayName(state.draftDir);
+      chip.title = state.draftDir;
+      chip.onclick = ev => ev.stopPropagation();
+    } else {
+      chip.classList.remove("on", "remote-locked");
+      chip.style.display = "none";
+      chip.onclick = null;
+      chip.title = "";
+    }
+    return;
+  }
+  chip.style.display = "";
+  chip.classList.remove("remote-locked");
   if (state.draftDir) {
     chip.classList.add("on");
     chip.innerHTML = FOLDER_SVG + "<span class='ws-name'></span>" +
@@ -1460,6 +1700,26 @@ function renderWsChip() {
   chip.onclick = ev => { ev.stopPropagation(); openWsPop(chip); };
 }
 
+/* 远端草稿目标 chip: 显示将在哪个实例上建任务; 点击退回本地草稿 */
+const REMOTE_DRAFT_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
+function renderDraftRemoteChip() {
+  const chip = $("draft-remote-chip");
+  if (!chip) return;
+  if (!state.draft || !state.draftRemote) { chip.remove(); return; }
+  const meta = (state.remoteInstances || []).find(m => m.id === state.draftRemote);
+  chip.innerHTML = REMOTE_DRAFT_SVG + "<span class='ws-name'></span>"
+    + "<span class='ws-x'>×</span>";
+  chip.querySelector(".ws-name").textContent = (meta && meta.name) || state.draftRemote;
+  chip.title = (meta && meta.url) || state.draftRemote;
+  chip.onclick = ev => {
+    ev.stopPropagation();
+    state.draftRemote = null;
+    state.draftRemoteModel = null;
+    renderDraftChrome();
+    modelDd.setItems(modelItems(), state.globalDefaults.modelKey || undefined);
+  };
+}
+
 function knownWorkspaces() {
   const set = new Set(state.customProjects);
   for (const s of state.sessions) if (s.workdir) set.add(s.workdir);
@@ -1467,6 +1727,7 @@ function knownWorkspaces() {
 }
 
 function openWsPop(anchor) {
+  if (state.draft && state.draftRemote) return;   // 远端草稿禁止选本机目录
   closeWsPop();
   const known = knownWorkspaces();
   const pop = document.createElement("div");
@@ -1552,6 +1813,8 @@ document.addEventListener("click", ev => {
 function startDraft(draftDir = null) {
   saveCurrentInput();          // 离开原会话: 保存其未发送输入
   state.draft = true;
+  state.draftRemote = null;    // 本地"新建"不落实例; 远端入口用 startRemoteDraft
+  state.draftRemoteModel = null;
   state.sessionId = null;
   if (window.ctxSwitchSession) window.ctxSwitchSession(null);   // 草稿态: 无读数, 环形按钮隐藏
   state.draftDir = draftDir;   // 侧栏项目行 + 进入: 首条消息据此把会话归入该项目
@@ -1581,10 +1844,37 @@ function startDraft(draftDir = null) {
       ? mkModeValue(state.draftMode || "prompt", !!state.draftPlan)
       : mkModeValue(gd.permissionMode, !!gd.permissionPlan));
     thinkDd.setValue(gd.thinkingLevel || "medium");
-    if (gd.modelKey) modelDd.setValue(gd.modelKey);
+    modelDd.setItems(modelItems(), gd.modelKey || undefined);
   }
   restoreCurrentInput();       // 恢复草稿态自己的输入
   $("input").focus();
+}
+
+/* 远端"新建任务": 草稿态带上目标实例, 首条消息经 POST /api/sessions
+ * {instance_id} 在远端建会话, 之后一切与远端会话同链路（WS 中继）。
+ * 模型下拉此刻就切到远端清单, 预选远端 active——本地模型对远端无意义。 */
+function startRemoteDraft(instanceId, workdir) {
+  startDraft(workdir || null);
+  const meta = (state.remoteInstances || []).find(m => m.id === instanceId);
+  if (!meta) return;
+  state.draftRemote = instanceId;
+  renderDraftChrome();
+  const cached = cachedRemoteProviderConfig(instanceId);
+  if (cached) setDraftRemoteModelItems(cached.data);
+  loadRemoteProviders(instanceId).then(cfg => {
+    if (cfg && state.draft && state.draftRemote === instanceId) {
+      setDraftRemoteModelItems(cfg);
+    }
+  });
+}
+function setDraftRemoteModelItems(cfg) {
+  if (!cfg) return;
+  const items = modelItems(cfg);
+  const act = cfg.active && cfg.active.provider && cfg.active.model
+    ? cfg.active.provider + "|" + cfg.active.model : null;
+  const desired = act && items.some(i => i.value === act) ? act
+    : ((items.find(i => i.value) || {}).value || null);
+  if (state.draft && state.draftRemote) modelDd.setItems(items, desired);
 }
 
 /* 历史消息回放: role + blocks（text / tool_use / tool_result） */
@@ -2008,6 +2298,8 @@ const modelDd = makeDropdown($("sel-model"), {
     if (run) {
       run.modelKey = v;
       sendWs({ type: "set_model", provider_id, model_id });
+    } else if (state.draft && state.draftRemote) {
+      state.draftRemoteModel = v;   // 远端草稿: WS 首条消息前下发, 绝不写本地全局默认
     } else {
       saveSettings({ provider_id, model_id });
     }
@@ -2103,7 +2395,10 @@ window.applyLanguageHot = function (v) {
   try { renderDraftChrome(); renderSugChips(); renderWsChip(); } catch (e) {}
   try { if (typeof renderQueueCards === "function") renderQueueCards(); } catch (e) {}
   try { renderSessionList(); } catch (e) {}
-  try { syncBrowserVisibilityControls(); renderUtilityStatus(); renderWorkerStatus(); } catch (e) {}
+  try {
+    syncBrowserVisibilityControls(); renderUtilityStatus(); renderWorkerStatus();
+    if (state.browserStatus) renderBrowserStatus(state.browserStatus);
+  } catch (e) {}
   try { if (typeof renderProviderSettings === "function") renderProviderSettings(); } catch (e) {}
   try { if (typeof renderMcpSettings === "function") renderMcpSettings(); } catch (e) {}
   try { if (typeof window.__mmRebuild === "function") window.__mmRebuild(); } catch (e) {}
@@ -2130,9 +2425,10 @@ function applyIconEverywhere(src) {
 }
 
 /* ---------- 模型供应商配置: 渲染 / 编辑 / 保存 ---------- */
-function modelItems() {
+function modelItems(cfg) {
+  const source = cfg || state.providerCfg;
   const items = [];
-  for (const p of (state.providerCfg?.providers || [])) {
+  for (const p of (source?.providers || [])) {
     if (p.enabled === false) continue;
     const ms = p.models || [];
     if (!ms.length) continue;
@@ -2148,7 +2444,118 @@ function modelItems() {
   }
   return items;
 }
+const REMOTE_PROVIDERS_TTL = 30000;
+function remoteProviderCacheKey(iid) {
+  const meta = (state.remoteInstances || []).find(m => m.id === iid);
+  return iid + "|" + ((meta && meta.url) || "");
+}
+function cachedRemoteProviderConfig(iid) {
+  if (!iid || !state.remoteProviders) return null;
+  const hit = state.remoteProviders.get(remoteProviderCacheKey(iid));
+  return hit && hit.data ? hit : null;
+}
+async function loadRemoteProviders(iid, { force = false } = {}) {
+  if (!iid) return null;
+  if (!state.remoteProviders) state.remoteProviders = new Map();
+  const key = remoteProviderCacheKey(iid);
+  let entry = state.remoteProviders.get(key);
+  if (entry && entry.data && !force
+      && Date.now() - entry.at < REMOTE_PROVIDERS_TTL) return entry.data;
+  if (entry && entry.inflight) return entry.inflight;
+  entry = entry || { at: 0, data: null, inflight: null };
+  state.remoteProviders.set(key, entry);
+  const req = (async () => {
+    try {
+      const r = await fetch(
+        `/api/remote-instances/${encodeURIComponent(iid)}/providers`);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const data = await r.json();
+      if (!data || !Array.isArray(data.providers)) {
+        throw new Error("bad providers payload");
+      }
+      entry.data = data;
+      entry.at = Date.now();
+      return data;
+    } catch (e) {
+      console.debug("加载远端模型配置失败", iid, e);
+      return entry.data || null;
+    } finally {
+      entry.inflight = null;
+    }
+  })();
+  entry.inflight = req;
+  return req;
+}
+function applyRemoteProvidersToDropdown(s, cfg) {
+  if (!cfg) return;
+  const items = modelItems(cfg);
+  const s2 = state.sessions.find(x => x.id === s.id) || s;
+  const run = state.sessionId === s2.id ? runOf(s2.id) : null;
+  const candidates = [
+    run && run.modelKey,
+    s2.model_provider && s2.model_id
+      ? s2.model_provider + "|" + s2.model_id : null,
+    cfg.active && cfg.active.provider && cfg.active.model
+      ? cfg.active.provider + "|" + cfg.active.model : null,
+    ...items.filter(it => it.value).map(it => it.value),
+  ].filter(Boolean);
+  const desired = candidates.find(k => items.some(it => it.value === k));
+  if (state.sessionId === s2.id) {
+    modelDd.setItems(items, desired || "");
+  }
+}
+function applyModelDropdownForSession(s) {
+  const run = s && state.sessionId === s.id ? runOf(s.id) : null;
+  if (s && s.remote && s.instance_id) {
+    const hit = cachedRemoteProviderConfig(s.instance_id);
+    if (hit) {
+      applyRemoteProvidersToDropdown(s, hit.data);
+      loadRemoteProviders(s.instance_id).then(data => {
+        if (data && state.sessionId === s.id) {
+          applyRemoteProvidersToDropdown(s, data);
+        }
+      });
+    } else {
+      // 首次选中远端会话: 不展示本地模型(避免误选), 仅保留当前值占位,
+      // 拉到远端清单后立即渲染远端模型
+      const mKey = (run && run.modelKey)
+        || (s.model_provider && s.model_id
+            ? s.model_provider + "|" + s.model_id : null)
+        || state.globalDefaults.modelKey;
+      modelDd.setItems([], mKey || undefined);
+      loadRemoteProviders(s.instance_id).then(data => {
+        if (data && state.sessionId === s.id) {
+          applyRemoteProvidersToDropdown(s, data);
+        }
+      });
+    }
+    return;
+  }
+  const mKey = (run && run.modelKey)
+    || (s && s.model_provider && s.model_id
+        ? s.model_provider + "|" + s.model_id : null)
+    || state.globalDefaults.modelKey;
+  modelDd.setItems(modelItems(), mKey || undefined);
+}
 function syncModelDropdown(pid, mid) {
+  if (state.draft && state.draftRemote) {
+    const iid = state.draftRemote;
+    const cached = cachedRemoteProviderConfig(iid);
+    if (cached) setDraftRemoteModelItems(cached.data);
+    loadRemoteProviders(iid).then(cfg => {
+      if (cfg && state.draft && state.draftRemote === iid) {
+        setDraftRemoteModelItems(cfg);
+      }
+    });
+    return;
+  }
+  if (state.sessionId && !state.draft) {
+    const s = state.sessions.find(x => x.id === state.sessionId);
+    if (s && s.remote && s.instance_id) {
+      applyModelDropdownForSession(s);
+      return;
+    }
+  }
   modelDd.setItems(modelItems(), pid && mid ? pid + "|" + mid : undefined);
 }
 async function loadProviders() {
@@ -2387,6 +2794,13 @@ $("btn-add-provider").onclick = () => {
 const bgUrl = () => "/api/bg" + (bgVer ? `?v=${bgVer}` : "");
 function bgPref() { return localStorage.getItem(BG_KEY) === "1"; }
 
+/* 壁纸状态变化 → 同步自动 fluent 云母(实现居 settings-page.js 的 window.__syncMica;
+ * 模块求值序 app.js 在 settings-page 之前, 冷启动此处尚未暴露 —— 该场景由
+ * settings-page 的 init syncMica 兜底, 这里只管运行时的壁纸开关路径) */
+function syncAutoMica() {
+  if (typeof window.__syncMica === "function") window.__syncMica();
+}
+
 /* ---------- 动态壁纸（视频）: 与静态壁纸同构的双轨层 ---------- */
 const bgvUrl = () => "/api/bg-video" + (bgvVer ? `?v=${bgvVer}` : "");
 function bgvPref() { return localStorage.getItem(BGV_KEY) === "1"; }
@@ -2412,6 +2826,7 @@ function syncVideoLayer() {
     delete document.documentElement.dataset.bgv;
     // 摘 data-bg 要慎重: 静态壁纸可能还在, 交给 syncBgLayers 重算归属
     if (!(bgPref() && bgVer > 0)) delete document.documentElement.dataset.bg;
+    syncAutoMica();
     return;
   }
   // canplay 后才亮标记: 元数据/首帧未就绪时不闪黑块
@@ -2427,6 +2842,7 @@ function syncVideoLayer() {
     if (seq !== _bgvSeq) return;
     delete document.documentElement.dataset.bgv;   // 回落: 视频坏则露静态壁纸
     if (!(bgvPref() && bgvVer > 0) && !(bgPref() && bgVer > 0)) delete document.documentElement.dataset.bg;
+    syncAutoMica();
   };
   const url = bgvUrl();
   // 预取(prefetchBg)已挂同一 URL 时跳过重设: 重新 load() 会打断
@@ -2491,6 +2907,7 @@ function syncBgLayers() {
   else delete document.documentElement.dataset.bg;
   if (!on) {
     document.body.style.backgroundImage = "";
+    syncAutoMica();
     return;
   }
   const img = new Image();
@@ -2501,6 +2918,7 @@ function syncBgLayers() {
     document.body.style.backgroundPosition = "center";
   };
   img.src = bgUrl();
+  syncAutoMica();
 }
 /* 启动装载: 本地标记开启才发请求拿壁纸（版本号稍后由 /api/settings 校准,
  * 校准值若不同, loadSettings 里会再跑一遍本函数换新地址）。
@@ -2789,6 +3207,368 @@ function syncBrowserVisibilityControls() {
   });
 }
 
+/* ---------- 设置 → 行为: 浏览器工具运行时（状态 + 一键安装） ----------
+ * 默认包不带 playwright（driver 约 90MB）。状态里区分: 运行时是否可用 /
+ * 自带 Chromium 是否下载 / 本机是否装了 Chrome、Edge。安装走后台线程,
+ * 这里轮询 /api/browser/status 更新进度。 */
+let _browserStatusPoll = null;
+
+function browserChannelName(ch) {
+  if (ch === "msedge") return "Edge";
+  if (ch === "chrome") return "Chrome";
+  if (ch === "chromium") return "Chromium";
+  return ch || "";
+}
+
+function browserInstallKind(st) {
+  if (!st || !st.available) return "playwright";
+  if (!st.chromium_installed && !(st.local_channels || []).length) return "chromium";
+  return null;
+}
+
+function renderBrowserStatus(st) {
+  const text = $("browser-status-text");
+  const btn = $("btn-browser-install");
+  const label = $("browser-install-label");
+  const un = $("btn-browser-uninstall");
+  const unLabel = $("browser-uninstall-label");
+  if (!text || !btn || !label) return;
+  if (!st) {   // 请求失败: 保持初始文案, 不误报"未安装"、也不放开按钮
+    btn.disabled = true;
+    if (un) un.hidden = true;
+    return;
+  }
+  state.browserStatus = st;
+  const job = st.job || {};
+  const busy = !!job.kind;
+  const uninstalling = job.kind === "uninstall";
+  const kind = browserInstallKind(st);
+  const canUninstall = !!st.runtime_installed;
+
+  if (un) {
+    // 安装中不显示卸载; 卸载中就由它承载"卸载中…"
+    un.hidden = !canUninstall || (busy && !uninstalling);
+    un.disabled = busy;
+    if (unLabel) unLabel.textContent = uninstalling ? t("index.t226") : t("index.t224");
+  }
+
+  if (busy) {
+    btn.hidden = uninstalling;
+    btn.disabled = true;
+    label.textContent = t("index.t218");
+    const pct = job.percent != null ? " " + job.percent + "%" : "";
+    text.textContent = (uninstalling ? t("index.t226")
+      : job.phase === "downloading" && job.detail
+        ? t("index.t223", { p0: job.detail }) : t("index.t218")) + pct;
+    return;
+  }
+  btn.hidden = false;
+  btn.disabled = false;
+  if (!kind) {
+    // 就绪: 收起安装按钮, 只显示实际使用的来源
+    btn.hidden = true;
+    const local = st.chromium_installed ? null : (st.local_channels || [])[0];
+    text.textContent = local
+      ? t("index.t219", { p0: browserChannelName(local) })
+      : t("index.t220");
+    return;
+  }
+  label.textContent = kind === "chromium" ? t("index.t217") : t("index.t216");
+  const base = kind === "chromium" ? t("index.t222") : t("index.t221");
+  text.textContent = (job.phase === "error" && job.error)
+    ? base + " (" + job.error + ")" : base;
+}
+
+async function fetchBrowserStatus() {
+  try {
+    const r = await fetch("/api/browser/status");
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function loadBrowserStatus() {
+  const st = await fetchBrowserStatus();
+  renderBrowserStatus(st);
+  // 刷新/重开设置页时若任务还在跑, 接着轮询（否则进度会停在快照上）
+  if (st && st.job && st.job.kind) pollBrowserStatus(st.job.kind);
+}
+
+function pollBrowserStatus(kind) {
+  if (kind) state.browserJobKind = kind;
+  if (_browserStatusPoll) return;
+  const step = async () => {
+    _browserStatusPoll = null;
+    const st = await fetchBrowserStatus();
+    if (!st) return;
+    renderBrowserStatus(st);
+    if (st.job && st.job.kind) {
+      state.browserJobKind = st.job.kind;
+      _browserStatusPoll = setTimeout(step, 700);
+      return;
+    }
+    const done = state.browserJobKind;
+    if (st.job && st.job.phase === "error") {
+      toast(t(done === "uninstall" ? "app.178" : "app.174") + (st.job.error || ""));
+    } else if (done === "uninstall") {
+      toast(t("app.177"));
+    } else {
+      toast(t(done === "chromium" ? "app.176" : "app.173"));
+    }
+  };
+  _browserStatusPoll = setTimeout(step, 400);
+}
+
+{
+  const btn = $("btn-browser-install");
+  if (btn) {
+    btn.addEventListener("click", async () => {
+      const kind = browserInstallKind(state.browserStatus) || "playwright";
+      state.browserJobKind = kind;
+      btn.disabled = true;
+      try {
+        const url = kind === "chromium"
+          ? "/api/browser/install-chromium" : "/api/browser/install";
+        const r = await fetch(url, { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.174") + (err.detail || r.status));
+          btn.disabled = false;
+          return;
+        }
+        const body = await r.json().catch(() => ({}));
+        if (body.status) renderBrowserStatus(body.status);
+        pollBrowserStatus(kind);
+      } catch (e) {
+        toast(t("app.174") + e.message);
+        btn.disabled = false;
+      }
+    });
+  }
+
+  const un = $("btn-browser-uninstall");
+  if (un) {
+    un.addEventListener("click", async () => {
+      const ok = await confirmDialog(t("index.t225"), {
+        okText: t("index.t224"), danger: true,
+      });
+      if (!ok) return;
+      state.browserJobKind = "uninstall";
+      un.disabled = true;
+      try {
+        const r = await fetch("/api/browser/uninstall", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.178") + (err.detail || r.status));
+          un.disabled = false;
+          return;
+        }
+        const body = await r.json().catch(() => ({}));
+        if (body.status) renderBrowserStatus(body.status);
+        pollBrowserStatus("uninstall");
+      } catch (e) {
+        toast(t("app.178") + e.message);
+        un.disabled = false;
+      }
+    });
+  }
+}
+/* ---------- 设置 → 行为: 全文搜索（jieba 分词 + 索引状态） ----------
+ * 后端 /api/search/*: 分词器懒安装与索引重建都跑在后台线程, 这里轮询
+ * /api/search/status 更新两行状态（分词器一行、索引一行）。终止态判定
+ * 显式列 done/error/idle——error 时 kind 仍驻留, 只看 kind 会死轮询。 */
+let _searchStatusPoll = null;
+let _searchBgPoll = null;
+const _SEARCH_JOB_IDLE = ["done", "error", "idle"];
+
+function renderSearchStatus(st) {
+  const jText = $("jieba-status-text");
+  const jBtn = $("btn-jieba-install");
+  const jLabel = $("jieba-install-label");
+  const jUn = $("btn-jieba-uninstall");
+  const jUnLabel = $("jieba-uninstall-label");
+  const sText = $("search-status-text");
+  const rBtn = $("btn-search-reindex");
+  const rLabel = $("search-reindex-label");
+  if (!jText || !jBtn || !jLabel || !sText || !rBtn) return;
+  if (!st) {   // 请求失败: 保持初始文案, 不误报也不放开按钮
+    jBtn.disabled = true;
+    if (jUn) jUn.hidden = true;
+    rBtn.disabled = true;
+    return;
+  }
+  const job = st.install_job || {};
+  const jBusy = !!job.kind && !_SEARCH_JOB_IDLE.includes(job.phase);
+  const uninstalling = job.kind === "uninstall";
+  const bg = st.background || {};
+  const building = bg.phase === "building";
+  // 分词器一行
+  if (jUn) {
+    jUn.hidden = st.tokenizer !== "jieba" || (jBusy && !uninstalling);
+    jUn.disabled = jBusy;
+    if (jUnLabel) jUnLabel.textContent = uninstalling ? t("index.t226") : t("index.t224");
+  }
+  if (jBusy) {
+    jBtn.hidden = uninstalling;
+    jBtn.disabled = true;
+    jLabel.textContent = t("index.t218");
+    const pct = job.percent != null ? " " + job.percent + "%" : "";
+    jText.textContent = (uninstalling ? t("index.t226") : t("index.t218")) + pct;
+  } else if (st.tokenizer === "jieba") {
+    jBtn.hidden = true;
+    jText.textContent = t("index.t234");
+  } else {
+    jBtn.hidden = false;
+    jBtn.disabled = false;
+    jLabel.textContent = t("index.t230");
+    jText.textContent = (job.phase === "error" && job.error)
+      ? t("index.t233") + " (" + job.error + ")" : t("index.t233");
+  }
+  // 索引一行
+  rBtn.disabled = building || jBusy;
+  rLabel.textContent = building ? t("index.t236") : t("index.t232");
+  sText.textContent = building
+    ? t("index.t236") + " " + (bg.built || 0) + "/" + (bg.total || st.sessions_total || 0)
+    : t("index.t235", { p0: st.sessions_indexed != null ? st.sessions_indexed : 0,
+                        p1: st.sessions_total != null ? st.sessions_total : 0 });
+}
+
+async function fetchSearchStatus() {
+  try {
+    const r = await fetch("/api/search/status");
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function loadSearchStatus() {
+  const st = await fetchSearchStatus();
+  renderSearchStatus(st);
+  // 刷新/重开设置页时任务还在跑就接着轮询（否则进度停在快照上）
+  const job = (st && st.install_job) || {};
+  if (job.kind && !_SEARCH_JOB_IDLE.includes(job.phase)) pollSearchJob(job.kind);
+  else if ((st && st.background || {}).phase === "building") pollSearchBg();
+}
+
+function pollSearchJob(kind) {
+  if (_searchStatusPoll) return;
+  const step = async () => {
+    _searchStatusPoll = null;
+    const st = await fetchSearchStatus();
+    if (!st) return;
+    renderSearchStatus(st);
+    const job = st.install_job || {};
+    if (job.kind && !_SEARCH_JOB_IDLE.includes(job.phase)) {
+      _searchStatusPoll = setTimeout(step, 700);
+      return;
+    }
+    if (job.phase === "error") {
+      toast(t("app.174") + (job.error || ""));
+    } else {
+      toast(t(kind === "uninstall" ? "app.183" : "app.182"));
+      // 分词器变化后端不主动重建（等下次搜索才触发）——这里主动踢一轮,
+      // 否则装完 jieba 索引停在"已清空"状态, 要等用户搜一次才回来
+      fetch("/api/search/reindex", { method: "POST" }).catch(() => {});
+    }
+    pollSearchBg();   // 卸载/安装后的按需重建: 接着盯索引状态
+  };
+  _searchStatusPoll = setTimeout(step, 400);
+}
+
+function pollSearchBg() {
+  if (_searchBgPoll) return;
+  const step = async () => {
+    _searchBgPoll = null;
+    const st = await fetchSearchStatus();
+    if (!st) return;
+    renderSearchStatus(st);
+    const bg = st.background || {};
+    if (bg.phase === "building") {
+      _searchBgPoll = setTimeout(step, 700);
+      return;
+    }
+    if (bg.phase === "error") toast(t("app.174") + (bg.error || ""));
+  };
+  _searchBgPoll = setTimeout(step, 500);
+}
+
+{
+  const jBtn = $("btn-jieba-install");
+  if (jBtn) {
+    jBtn.addEventListener("click", async () => {
+      jBtn.disabled = true;
+      try {
+        const r = await fetch("/api/search/tokenizer/install", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.174") + (err.detail || r.status));
+          jBtn.disabled = false;
+          return;
+        }
+        const body = await r.json().catch(() => ({}));
+        if (body.status) {
+          renderSearchStatus({ tokenizer: body.status.tokenizer,
+                               install_job: body.status, background: {} });
+        }
+        pollSearchJob("install");
+      } catch (e) {
+        toast(t("app.174") + e.message);
+        jBtn.disabled = false;
+      }
+    });
+  }
+
+  const jUn = $("btn-jieba-uninstall");
+  if (jUn) {
+    jUn.addEventListener("click", async () => {
+      const ok = await confirmDialog(t("index.t237"), {
+        okText: t("index.t224"), danger: true,
+      });
+      if (!ok) return;
+      jUn.disabled = true;
+      try {
+        const r = await fetch("/api/search/tokenizer/uninstall", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.178") + (err.detail || r.status));
+          jUn.disabled = false;
+          return;
+        }
+        pollSearchJob("uninstall");
+      } catch (e) {
+        toast(t("app.178") + e.message);
+        jUn.disabled = false;
+      }
+    });
+  }
+
+  const rBtn = $("btn-search-reindex");
+  if (rBtn) {
+    rBtn.addEventListener("click", async () => {
+      rBtn.disabled = true;
+      try {
+        const r = await fetch("/api/search/reindex", { method: "POST" });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          toast(t("app.174") + (err.detail || r.status));
+          rBtn.disabled = false;
+          return;
+        }
+        toast(t("app.184"));
+        const body = await r.json().catch(() => ({}));
+        if (body.status) renderSearchStatus(body.status);
+        pollSearchBg();
+      } catch (e) {
+        toast(t("app.174") + e.message);
+        rBtn.disabled = false;
+      }
+    });
+  }
+}
 /* ---------- 设置 → 模型: 辅助模型（utilityProvider） ----------
  * 压缩摘要/会话记忆摘要/自动命名等"整理型"调用专用。独立端点读写原始
  * 设置（不含供应商 key），保存后服务端即时重建 utility client。
@@ -3021,9 +3801,13 @@ async function persistProviders() {
     // 铺在界面上（用户看到的"乱码"）。按会话显示链回填第一个仍存在的键,
     // 全部失效才走 loadSettings（同步全局 active）; active 也可能刚被改名,
     // 最后兜底选列表第一项——任何路径都不留裸键。
+    const activeSess = state.sessionId
+      ? state.sessions.find(x => x.id === state.sessionId) : null;
+    const activeRemote = !!(state.draft && state.draftRemote)
+      || !!(activeSess && activeSess.remote && activeSess.instance_id);
     const cur = modelDd.getValue();
-    modelDd.setItems(modelItems(), cur);
-    if (cur && !modelItems().some(i => i.value === cur)) {
+    if (!activeRemote) modelDd.setItems(modelItems(), cur);
+    if (!activeRemote && cur && !modelItems().some(i => i.value === cur)) {
       const run = curRun();
       const s = state.sessions.find(x => x.id === state.sessionId);
       const gd = state.globalDefaults;
@@ -3353,19 +4137,44 @@ window.addEventListener("storage", (e) => {
  * ============================================================ */
 (async function init() {
   prefetchBg();   // 先于 settings: 用本地版本号并行预取壁纸/视频, 消除切换等待
-  await loadSettings();
-  await loadSessions();
-  refreshSkillCache();   // 斜杠补全数据源: 预取一次（cwd 视图; 切会话后按需重拉）
+  // 首屏解耦: 设置与会话列表并行拉取, 互不等待; 侧栏先出加载态再渐进补齐。
+  // app.js 在 index.html 中先于 sidebar.js defer 求值——必须等全部 defer
+  // 脚本执行完（DOMContentLoaded / 下一个宏任务）再调用 sidebar.js 定义的
+  // renderSessionList/loadSessions, 否则浏览器里会 ReferenceError。
+  const settingsReady = loadSettings();
+  await new Promise(resolve => {
+    if (document.readyState === "complete") setTimeout(resolve, 0);
+    else document.addEventListener("DOMContentLoaded", resolve, { once: true });
+  });
+  try { renderSessionList(); } catch (e) {}   // 立即显示侧栏加载态
+  const listReady = loadSessions();            // 不等 settings, 先拉列表
   // 恢复上次关闭时的对话: selectSession 会把当前会话写入 xc-cur-session,
   // 启动时优先精确恢复它; 记录已失效(被删/仅桌宠)则回退列表第一条——
   // 列表已按最近活跃倒序, 第一条即最近对话过的会话。
   // 桌宠专属会话要跳过——它不在任务列表里, 却常常是最新(悬浮输入框一直
-  // 在用), 不跳过的话每次重启都自动打开它
+  // 在用), 不跳过的话每次重启都自动打开它。
+  // 渐进首屏: 等上次会话出现在列表里, 或本地元数据扫描完成（期间首批
+  // 已出图, 用户也可直接点选; 这里只在用户还没选任何会话时才自动选择）。
   const lastSid = localStorage.getItem("xc-cur-session");
-  const last = lastSid && state.sessions.find(s => s.id === lastSid && s.id !== petTaskSidSaved());
-  const first = last || state.sessions.find(s => s.id !== petTaskSidSaved());
-  if (first) await selectSession(first.id);
-  else startDraft();
+  const petSid = typeof petTaskSidSaved === "function" ? petTaskSidSaved() : "";
+  const wantLast = !!(lastSid && lastSid !== petSid);
+  const sessionsSettled = typeof waitForSessions === "function"
+    ? waitForSessions(() => {
+        if (!state.sessionsLoaded) return false;
+        if (!state.sessionsLoading) return true;
+        if (wantLast) return state.sessions.some(s => s.id === lastSid);
+        return state.sessions.some(s => !s.remote && s.id !== petSid);
+      })
+    : listReady;
+  await Promise.all([settingsReady, sessionsSettled, listReady]);
+  refreshSkillCache();   // 斜杠补全数据源: 预取一次（cwd 视图; 切会话后按需重拉）
+  if (!state.sessionId && !state.draft) {
+    const last = wantLast
+      && state.sessions.find(s => s.id === lastSid && s.id !== petSid);
+    const first = last || state.sessions.find(s => s.id !== petSid);
+    if (first) await selectSession(first.id);
+    else startDraft();
+  }
   if (state.configured === false) openOnboarding();   // 首次使用: 先引导配置供应商
   $("input").focus();
   initUpdateCheck();   // 桌面壳: 静默检查更新（浏览器/源码运行无桥, 内部直接跳过）

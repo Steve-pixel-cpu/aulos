@@ -70,7 +70,7 @@ def should_compact(msgs: List[Message], config: CompactionConfig) -> bool:
     """双触发判断（CC compact.rs 教学镜像, 生产路径零调用）。
 
     aulos 生产触发口径见 runtime._context_over_compact_threshold:
-    看最近一次 API 调用的真实 usage, 阈值 750K——按轮累加的估算会把
+    看最近一次 API 调用的真实 usage, 阈值 400K——按轮累加的估算会把
     工具迭代重复计入, 造成误触发。本函数仅为对齐源码结构保留。"""
     return len(msgs) > config.preserve_recent_messages and estimate_session_tokens(msgs) > config.max_estimated_tokens
 
@@ -111,6 +111,33 @@ def format_findings_section(findings: List[str]) -> str:
     return "\n".join(lines)
 
 
+def extract_spill_paths(msgs: List[Message]) -> List[str]:
+    """从归档区机械抽取工具输出的落盘地址（MicroCompact 占位符与入口层
+    截断标记都写 ``Full output saved to `path```）。纯 CPU、不经模型:
+    摘要指令不保证保留路径, 但没有路径 spill 就白落盘了。去重保序。"""
+    from aulos.tools import resumable_spill_path  # 延迟导入: 避免模块环
+    paths: List[str] = []
+    for m in msgs:
+        if m.role != "tool":
+            continue
+        for b in m.content:
+            if isinstance(b, ToolResultContentBlock):
+                p = resumable_spill_path(b.output or "")
+                if p and p not in paths:
+                    paths.append(p)
+    return paths
+
+
+def format_spill_section(paths: List[str]) -> str:
+    """把落盘地址渲染成摘要的一节（与结论锚点段同款: 代码维护、永不经过模型）。"""
+    if not paths:
+        return ""
+    lines = ["Archived tool output files (recover with read_file):"]
+    for p in paths:
+        lines.append(f"  - {p}")
+    return "\n".join(lines)
+
+
 def _clean_snippet(text: str, limit: int) -> str:
     """摘要片段净化: 工具输出里常有无法解码的字节（解码器以 U+FFFD 替代,
     压缩摘要直接截取就会带出一串乱码）和多行内容——剔除替换符、压平空白
@@ -136,9 +163,11 @@ SUMMARY_INSTRUCTION = (
     "continue the work with no other context. If a previous summary of the "
     "earlier part was provided above, merge it with the newer messages into "
     "one updated summary; otherwise summarize the whole conversation. "
-    "Be specific and factual: preserve exact file paths, line numbers, "
-    "commands, error messages and code identifiers — anything you omit is "
-    "lost forever, but do not pad. Use these sections (skip empty ones):\n"
+    "Be specific and factual: preserve the user's intent verbatim, exact "
+    "file paths, line numbers, commands, error messages, code identifiers "
+    "and all decisions. Omit what is re-derivable or recoverable (file "
+    "contents, command outputs, searchable history), but do not pad. "
+    "Use these sections (skip empty ones):\n"
     "1. Primary request and intent (the user's ask, key phrases verbatim)\n"
     "2. Key technical context (project layout, stack, constraints)\n"
     "3. Files and code (path + what matters in each, with line numbers)\n"
@@ -353,6 +382,12 @@ def continuation_message(formatted_summary: str, preserved: bool) -> Message:
     )
     if preserved:
         text += "\n\nRecent messages are preserved verbatim."
+    text += (
+        "\n\nEarlier conversation details are searchable via the session_search "
+        "tool (this session included). When you need a specific detail that is "
+        "no longer in context, search first instead of asking the user or "
+        "re-doing work."
+    )
     text += (
         "\nContinue the conversation from where it left off without "
         "asking the user any further questions."

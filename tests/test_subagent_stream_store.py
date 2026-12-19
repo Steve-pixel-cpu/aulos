@@ -53,6 +53,23 @@ def test_append_and_aggregate(store):
     assert store.get_permission_mode("s1") == ("prompt", False)
 
 
+def test_running_stream_readable_before_finish(store):
+    """运行中刷新追平的存储层前提: 只 append 不 finish（ok=None）,
+    get_subagent_streams 也能读到已冲刷的事件——前端据此保持
+    "运行中"卡片态而不是假绿。"""
+    store.append_subagent_stream(
+        "s-run", "ag-running",
+        [{"type": "user_message", "text": "任务"},
+         {"type": "text_delta", "text": "进度…"}],
+        ok=None)
+    streams = store.get_subagent_streams("s-run")
+    assert set(streams) == {"ag-running"}
+    assert streams["ag-running"]["ok"] is None
+    assert streams["ag-running"]["duration_s"] is None
+    assert [e["type"] for e in streams["ag-running"]["events"]] == \
+        ["user_message", "text_delta"]
+
+
 def test_byte_budget_drops_oldest_stream_first(store, monkeypatch):
     _append_ok_session(store, "s2")
     # 预算压到 1MB: ag1(老) 1 批 800KB + ag2(新) 2 批各 700KB
@@ -129,3 +146,25 @@ def test_legacy_session_without_streams(store):
     _append_ok_session(store, "s6")
     assert store.get_subagent_streams("s6") == {}
     assert store.prune_subagent_streams("s6", retention_days=7) is False
+
+def test_prune_judges_via_lightweight_meta_not_read_entries(store, monkeypatch):
+    """20261220: prune 的超期判断走元数据缓存轻量扫描, 不再整文件
+    Pydantic 解析（_read_entries 被炸掉也能正确裁剪）。"""
+    _append_ok_session(store, "s7")
+    path = store._session_path("s7")
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat()
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(SubagentStreamRecord(
+            agent_id="old1",
+            events=[{"type": "user_message", "text": "老流"}],
+            ok=True, duration_s=1.0,
+            timestamp=old_ts).model_dump()) + "\n")
+
+    def boom(_path):
+        raise AssertionError("prune 判断不应触发 _read_entries 整文件解析")
+
+    monkeypatch.setattr(store, "_read_entries", boom)
+    assert store.prune_subagent_streams("s7", retention_days=7) is True
+    monkeypatch.undo()   # 后续读路径不受 boom 限制
+    assert store.get_subagent_streams("s7") == {}
+    assert store.get_permission_mode("s7") == ("prompt", False)

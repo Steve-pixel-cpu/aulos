@@ -14,7 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -379,7 +379,11 @@ fn read_port() -> u16 {
 /// GET /api/ping: 200 且 body 含 "aulos" 才算就绪。
 /// 不能只看连接成功: 8000 可能被 C-Lodop 等服务抢占, 它们对任何路径都回自己的页面。
 fn ping_server(port: u16, token: &str, timeout: Duration) -> bool {
-    let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) else {
+    // connect 也要封顶: 冷启动时 release-port 文件往往还留着上次的端口,
+    // 该端口已无监听者, 但部分 Windows 防火墙/安全软件下阻塞 connect 要
+    // 等 ~2s 才失败——正好卡在拉起后端之前。本地监听者 150ms 足够握手。
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
         return false;
     };
     let mut stream = stream;

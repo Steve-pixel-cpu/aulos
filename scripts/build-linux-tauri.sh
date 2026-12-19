@@ -23,17 +23,29 @@ if [ -n "$VERSION" ]; then
 fi
 
 echo "[1/4] Syncing project venv and installing PyInstaller..."
-uv sync
+if [ "${AULOS_BUNDLE_BROWSER:-}" = "1" ]; then
+  uv sync --extra browser
+else
+  uv sync
+fi
 uv pip install --python .venv/bin/python pyinstaller
 
-echo "[2/4] Freezing Python backend (static/ bundled, playwright driver collected)..."
+echo "[2/4] Freezing Python backend (static/ bundled, onedir)..."
 mkdir -p build/server
-.venv/bin/python -m PyInstaller --noconfirm --clean --onefile \
+rm -f build/server/aulos-server.exe
+rm -rf build/server/aulos-server
+# --onedir: 启动免解压。playwright driver（~90MB）默认不收集;
+# 需要浏览器工具的定制包: AULOS_BUNDLE_BROWSER=1 ./scripts/build-linux-tauri.sh
+# 默认必须整个排除: 只不写 --collect-all 的话 PyInstaller 的 playwright hook
+# 仍会把 driver 收进来。
+BROWSER_ARG=(--exclude-module playwright)
+if [ "${AULOS_BUNDLE_BROWSER:-}" = "1" ]; then BROWSER_ARG=(--collect-all playwright); fi
+.venv/bin/python -m PyInstaller --noconfirm --clean --onedir \
   --name aulos-server \
   --distpath build/server --workpath build/pyinstaller --specpath build/pyinstaller \
   --add-data "$PWD/static:static" \
   --add-data "$PWD/pyproject.toml:." \
-  --collect-all playwright \
+  "${BROWSER_ARG[@]}" \
   --hidden-import uvicorn.logging \
   --hidden-import uvicorn.loops \
   --hidden-import uvicorn.loops.asyncio \
@@ -47,9 +59,12 @@ mkdir -p build/server
   --hidden-import uvicorn.lifespan.on \
   server.py
 
-echo "[3/4] Staging backend + pets into src-tauri (Tauri resources)..."
+echo "[3/4] Staging backend dir + pets into src-tauri (Tauri resources)..."
+# onedir: 整个 aulos-server/ 目录（可执行文件 + _internal）都要进包。
+rm -rf src-tauri/server
 mkdir -p src-tauri/server
-cp build/server/aulos-server src-tauri/server/aulos-server.exe   # 文件名与 Windows 对齐
+cp -R build/server/aulos-server/. src-tauri/server/
+mv src-tauri/server/aulos-server src-tauri/server/aulos-server.exe   # 文件名与 Windows 对齐
 rm -rf src-tauri/pets
 cp -R pets src-tauri/pets
 

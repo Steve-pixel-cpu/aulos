@@ -54,7 +54,7 @@ function boot() {
         models: [{ id: "m1", name: "M1" }, { id: "m2", name: "M2" }] }],
       active: { provider: "p1", model: "m1" },
     });
-    if (u === "/api/sessions") return ok({ sessions: [] });
+    if (u.startsWith("/api/sessions")) return ok({ sessions: [] });
     if (u.startsWith("/api/skills")) return ok({ skills: [] });
     return ok({});   // utility/worker-provider 等旁路请求
   };

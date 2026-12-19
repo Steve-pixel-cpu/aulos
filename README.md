@@ -261,12 +261,19 @@ uv run python evals/run_evals.py --only fix-failing-test --save-baseline
 
 配置项与 Claude Code 兼容：`model` / `thinkingLevel` / `permissionMode` /
 `timeout` / `maxIterations` / `tokenBudget` / `turnTokenBudget` /
-`contextWindow` / `mcpServers` / `hooks`；环境变量 `CLAUDE_MODEL` 等
+`contextWindow` / `maxOutputTokens` / `mcpServers` / `hooks`；环境变量 `CLAUDE_MODEL` 等
 同名项可覆盖文件配置。
 
 > 注意：如果你走第三方中转 API，实际可用的上下文窗口常比官方小，务必把
-> `contextWindow` 调小——压缩阈值按它自动推导（默认按 1M 窗口的 75%
-> 计算），不调会导致对话超限报错。
+> `contextWindow` 调小——压缩阈值按它自动推导（默认按窗口的 40%
+> 计算，1M 窗口即 400K 开始压缩；阈值贴窗口设的话，高水位触发时留给
+> 摘要生成的余量太薄，容易先撞 API 的 context length）。也可用
+> `tokenBudget` 显式指定阈值，不调会导致对话超限报错。
+>
+> `maxOutputTokens` 控制单轮请求的输出上限（默认 32768）。接 GPT-6 Astra
+> 等新系旗舰可配到 131072（其输出硬上限 128K，配更大无效）。参数名
+> （max_tokens / max_completion_tokens）按模型自动选择，端点不认时自动
+> 换名重试，无需手动区分新旧模型。
 
 | 权限模式 | 说明 |
 |---|---|
@@ -295,6 +302,9 @@ macOS/Linux 用 `build-mac.sh` / `scripts/build-linux-tauri.sh`。发版只需
 Linux `.AppImage`），均带自动更新。细节见 [PACKAGING.md](PACKAGING.md)
 与 [docs/desktop-release-notes.md](docs/desktop-release-notes.md)
 （Linux 依赖、Wayland/VMware 显示问题排查、签名密钥）。
+
+远程部署与多机联邦（把另一台机器的 aulos 会话同步进本地侧栏）见
+[docs/remote-federation.md](docs/remote-federation.md)。
 
 ## 测试
 

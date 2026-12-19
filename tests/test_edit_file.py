@@ -192,3 +192,85 @@ def test_拒绝后重读即恢复(tmp_path):
 
     _read(f)
     assert write_tool({"path": str(f), "content": "deliberate full rewrite\n"}).startswith("OK")
+
+
+# --- 行尾保持: edit_file/write_file 不得全文件改写 CRLF↔LF ---
+# 磁盘字节口径断言（read_text 会归一化, 必须用 rb 读）。历史 bug: Windows
+# 上 open('w') 不带 newline='' 会把 LF 文件全文件写成 CRLF, 污染 blame。
+
+def _edit_bytes(tmp_path, name, data: bytes, old, new):
+    f = tmp_path / name
+    with open(f, 'wb') as fh:
+        fh.write(data)
+    _read(f)
+    assert edit_file_tool({"path": str(f), "old_string": old,
+                           "new_string": new}).startswith("OK")
+    with open(f, 'rb') as fh:
+        return fh.read()
+
+
+def test_edit_LF文件编辑后仍全LF_字节口径(tmp_path):
+    out = _edit_bytes(tmp_path, "lf.py",
+                      b"def f():\n    return 1\n", "return 1", "return 42")
+    assert b"\r" not in out
+    assert out == b"def f():\n    return 42\n"
+
+
+def test_edit_CRLF文件编辑后仍全CRLF_字节口径(tmp_path):
+    out = _edit_bytes(tmp_path, "crlf.py",
+                      b"def f():\r\n    return 1\r\n", "return 1", "return 42")
+    assert out.count(b"\r\n") == 2
+    assert out == b"def f():\r\n    return 42\r\n"
+
+
+def test_edit_孤LF为主时CRLF不改判_混合文件保守保LF(tmp_path):
+    # 主导 LF（2 孤 \n vs 1 CRLF）→ 按 LF 处理, 原有 CRLF 行被归一
+    out = _edit_bytes(tmp_path, "mixed.py",
+                      b"a\r\nb\nc\n", "a", "A")
+    assert out == b"A\nb\nc\n"
+
+
+def test_write_LF文件覆盖后仍全LF_字节口径(tmp_path):
+    f = tmp_path / "lf.txt"
+    with open(f, 'wb') as fh:
+        fh.write(b"x\ny\n")
+    _read(f)
+    assert write_tool({"path": str(f), "content": "x2\ny2\n"}).startswith("OK")
+    with open(f, 'rb') as fh:
+        assert fh.read() == b"x2\ny2\n"
+
+
+def test_write_CRLF文件覆盖后仍全CRLF_字节口径(tmp_path):
+    # write_file 侧曾漏掉: 探测用的 old_text 来自 read_text(通用换行),
+    # 恒为 LF → disk_eol 永远判成 LF, CRLF 文件被整篇改写成 LF。
+    f = tmp_path / "crlf.txt"
+    with open(f, 'wb') as fh:
+        fh.write(b"x\r\ny\r\n")
+    _read(f)
+    assert write_tool({"path": str(f), "content": "x2\ny2\n"}).startswith("OK")
+    with open(f, 'rb') as fh:
+        assert fh.read() == b"x2\r\ny2\r\n"
+
+
+def test_write_CRLF文件连续写不被判外部改动(tmp_path):
+    f = tmp_path / "crlf2.txt"
+    with open(f, 'wb') as fh:
+        fh.write(b"a\r\nb\r\n")
+    _read(f)
+    assert write_tool({"path": str(f), "content": "a\nB\n"}).startswith("OK")
+    # 写后档案按 LF 口径记账: 第二次覆盖不能被自己的写入判成 stale
+    assert write_tool({"path": str(f), "content": "a\nC\n"}).startswith("OK")
+    with open(f, 'rb') as fh:
+        assert fh.read() == b"a\r\nC\r\n"
+
+
+def test_write_CRLF文件diff不整篇变红(tmp_path):
+    f = tmp_path / "crlf3.txt"
+    with open(f, 'wb') as fh:
+        fh.write(b"keep1\r\nold\r\nkeep2\r\n")
+    _read(f)
+    out = write_tool({"path": str(f), "content": "keep1\nnew\nkeep2\n"})
+    assert out.startswith("OK")
+    diff = (getattr(out, "_meta", None) or {}).get("diff", "")
+    assert "-old" in diff and "+new" in diff
+    assert "-keep1" not in diff and "-keep2" not in diff

@@ -78,11 +78,15 @@ window.__resyncSettingsDropdowns = () => {
   }
 };
 
-/* ---------- 界面风格: 入口已移除(20261212), 只用默认主题 ----------
- * fluent/云母的 CSS 与壳桥代码保留但不再进入; 这里只负责清掉存量键
- * (开机页读同一键, 不清会残留) 并确保壳侧云母是关闭状态 */
+/* ---------- 界面风格: 手动入口已移除(20261212); xc-style 现由壁纸自动接管 ----------
+ * 检测到壁纸/动态壁纸(html data-bg="1", 静态/视频双轨都挂它) → 自动切到休眠的
+ * fluent 系统云母: data-style=fluent(Fluent 令牌+acrylic 叠加层) +
+ * data-mica=1(裸云母语言: 正文/卡片坐 DWM 材质上) + 壳 set_mica(Win11
+ * DWMWA_SYSTEMBACKDROP_TYPE)。撤掉壁纸 → 回默认主题并关云母。
+ * xc-style 同步写 "fluent-mica"/"default": 开机页(loading.html)与壳冷启动
+ * mica_pref_from_appearance 读同一偏好, 下次启动窗口一显示就有云母垫底。
+ * 触发: app.js 壁纸状态变化回调 window.__syncMica; 本文件 init 与主题切换也调 */
 const STYLE_KEY = "xc-style";
-localStorage.removeItem(STYLE_KEY);
 function tauriInvoke(cmd, payload) {
   const inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
   if (!inv) return Promise.reject(new Error("no tauri"));
@@ -90,11 +94,23 @@ function tauriInvoke(cmd, payload) {
 }
 function syncMica() {
   const dark = resolvedTheme() === "dark";
-  delete document.documentElement.dataset.mica;
-  tauriInvoke("set_mica", { on: false, dark }).catch(() => {});
-  if (window.aulosSetMica) window.aulosSetMica(false).catch(() => {});
+  const de = document.documentElement;
+  const on = de.dataset.bg === "1";
+  if (on) {
+    de.dataset.style = "fluent";
+    de.dataset.mica = "1";
+    try { localStorage.setItem(STYLE_KEY, "fluent-mica"); } catch (e) {}
+  } else {
+    delete de.dataset.style;
+    delete de.dataset.mica;
+    try { localStorage.setItem(STYLE_KEY, "default"); } catch (e) {}
+  }
+  tauriInvoke("set_mica", { on, dark }).catch(() => {});
+  if (window.aulosSetMica) window.aulosSetMica(on).catch(() => {});
+  if (window.mirrorAppearance) window.mirrorAppearance();   // 有效风格镜像到 settings.json(壳冷启动读)
 }
 syncMica();
+window.__syncMica = syncMica;
 
 /* ---------- 代码高亮主题: 默认跟随深浅主题, 或指定一套预设配色 ---------- */
 const HL_KEY = "xc-hl";
@@ -529,30 +545,40 @@ function bgBrightPref() {
   const v = parseFloat(localStorage.getItem(BG_BRIGHT_KEY));
   return Number.isFinite(v) && v >= 0 && v <= 100 ? v : BG_BRIGHT_DEFAULT;
 }
+/* 滑轨填充同步: .set-row range 用 --val 画 accent 已过段(黑条替换, 20261211)。
+ * 任何以代码改写 range.value 的地方都必须跟着调它, 否则 thumb 动了填充条不动
+ * (20261215 bug: 启动/打开设置回显存储值 78, --val 还停在初始 50%)。 */
+function syncRangeFill(el) {
+  if (!el) return;
+  const min = parseFloat(el.min || "0"), max = parseFloat(el.max || "100");
+  const v = parseFloat(el.value);
+  const pct = max > min && Number.isFinite(v) ? (v - min) / (max - min) * 100 : 100;
+  el.style.setProperty("--val", Math.max(0, Math.min(100, pct)).toFixed(1) + "%");
+}
 function applyBgBrightness() {
   const v = bgBrightPref();
   const st = document.documentElement.style;
   st.setProperty("--bg-dim", (2 - v / 50).toFixed(4));
   st.setProperty("--bg-surf", (1 - 0.26 * Math.max(-1, Math.min(1, (v - 50) / 50))).toFixed(4)); // 与 index.html 预绘制脚本同步
   const inp = $("bg-bright"), out = $("bg-bright-val");
-  if (inp) { inp.value = String(v); out.textContent = String(v); }
+  if (inp) {
+    inp.value = String(v);
+    syncRangeFill(inp);
+    out.textContent = String(v);
+  }
 }
 {
   const inp = $("bg-bright");
   inp.addEventListener("input", () => {
     const v = Math.round(parseFloat(inp.value));
     localStorage.setItem(BG_BRIGHT_KEY, String(v));
-    inp.style.setProperty("--val", ((v - inp.min) / (inp.max - inp.min) * 100).toFixed(1) + "%");
+    syncRangeFill(inp);
     applyBgBrightness();
   });
   inp.addEventListener("keydown", ev => ev.stopPropagation()); // 别冒泡成全局快捷键
 }
-/* 滑轨填充同步: .set-row range 用 --val 画 accent 已过段(黑条替换, 20261211) */
-{
-  const sync = (el) => el && el.style.setProperty("--val",
-    ((el.value - el.min) / (el.max - el.min) * 100).toFixed(1) + "%");
-  document.querySelectorAll('.set-row input[type="range"]').forEach(sync);
-}
+/* 开场同步: 其余 .set-row range 也用同一套 --val 填充口径 */
+document.querySelectorAll('.set-row input[type="range"]').forEach(syncRangeFill);
 applyBgBrightness();
 
 /* ---------- 设置 → MCP 服务器: 左列表 + 右表单, 防抖自动保存并热生效 ----------
@@ -930,17 +956,296 @@ document.querySelectorAll("#settings-page .sp-section-body").forEach(body => {
   });
 });
 
-function openSettings() {
-  themeDd.setValue(themePref());   // 每次打开回显当前值
+/* ===================== 远程实例联邦（多实例列表 + 健康状态）=====================
+ * 参考桌面端 servers 管理: 列表 + 增删改 + 即时测试 + 状态点轮询。
+ * token 绝不回传页面: 列表只回 has_token; 编辑时令牌留空仅当地址未变
+ * 才由服务端沿用旧值(地址变更强制重填, 防旧凭据发给新主机)。 */
+let remoteInstancesCache = [];
+let remoteEditingId = null;      // null = 新增模式
+let remoteEditorOpen = false;
+let remotePollTimer = null;
+let remotePollBusy = false;
+
+function remoteStatus(msg, isErr) {
+  const el = $("remote-save-status");
+  if (!el) return;
+  el.textContent = msg || "";
+  el.classList.toggle("err", !!isErr);
+}
+
+function remoteHealthKey(state) {
+  if (state === "healthy") return "settings_page.remote.019";
+  if (state === "unauthorized") return "settings_page.remote.020";
+  if (state === "unreachable") return "settings_page.remote.021";
+  return "settings_page.remote.022";
+}
+
+function remoteStateOf(inst) {
+  return (inst && inst.health && inst.health.state) || "unknown";
+}
+
+function remoteActionBtn(text, act, inst, onClick, extraClass) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "remote-act" + (extraClass ? " " + extraClass : "");
+  b.dataset.act = act;
+  b.dataset.id = inst ? inst.id : "";
+  b.textContent = text;
+  b.onclick = onClick;
+  return b;
+}
+
+function renderRemoteList() {
+  const list = $("remote-list");
+  const empty = $("remote-empty");
+  if (!list) return;
+  if (empty) empty.style.display = remoteInstancesCache.length ? "none" : "";
+  list.innerHTML = "";
+  for (const inst of remoteInstancesCache) {
+    const state = remoteStateOf(inst);
+    const label = t(remoteHealthKey(state));
+    const row = document.createElement("div");
+    row.className = "remote-item-row";
+    row.dataset.id = inst.id;
+
+    const dot = document.createElement("span");
+    dot.className = "remote-dot " + state;
+    dot.title = label;
+    dot.setAttribute("aria-label", label);
+
+    const main = document.createElement("div");
+    main.className = "remote-item-main";
+    const name = document.createElement("div");
+    name.className = "remote-item-name";
+    name.textContent = inst.name || inst.url;
+    const url = document.createElement("div");
+    url.className = "remote-item-url";
+    url.textContent = inst.url;
+    main.appendChild(name);
+    main.appendChild(url);
+
+    const status = document.createElement("span");
+    status.className = "remote-item-status"
+      + (state === "healthy" ? " ok" : (state === "unauthorized" || state === "unreachable" ? " bad" : ""));
+    status.textContent = label;
+
+    const acts = document.createElement("div");
+    acts.className = "remote-item-actions";
+    acts.appendChild(remoteActionBtn(t("settings_page.remote.025"), "retry", inst,
+      ev => { ev.stopPropagation(); retryRemoteInstance(inst.id, ev.currentTarget); }));
+    acts.appendChild(remoteActionBtn(t("settings_page.remote.024"), "edit", inst,
+      ev => { ev.stopPropagation(); openRemoteEditor(inst); }));
+    acts.appendChild(remoteActionBtn(t("settings_page.remote.023"), "remove", inst,
+      ev => { ev.stopPropagation(); removeRemoteInstance(inst); }, "danger"));
+
+    row.appendChild(dot);
+    row.appendChild(main);
+    row.appendChild(status);
+    row.appendChild(acts);
+    list.appendChild(row);
+  }
+}
+
+function openRemoteEditor(inst) {
+  remoteEditorOpen = true;
+  remoteEditingId = inst ? inst.id : null;
+  const editor = $("remote-editor");
+  if (editor) editor.style.display = "";
+  $("remote-name").value = inst ? (inst.name || "") : "";
+  $("remote-url").value = inst ? (inst.url || "") : "";
+  const tokenEl = $("remote-token");
+  tokenEl.value = "";
+  tokenEl.placeholder = inst
+    ? t("settings_page.remote.013")
+    : t("settings_page.remote.004");
+  const cancelBtn = $("btn-remote-cancel");
+  if (cancelBtn) cancelBtn.style.display = "";
+  remoteStatus("");
+  try { $("remote-url").focus(); } catch (e) { }
+}
+
+function closeRemoteEditor() {
+  remoteEditorOpen = false;
+  remoteEditingId = null;
+  const editor = $("remote-editor");
+  if (editor) editor.style.display = "none";
+  $("remote-name").value = "";
+  $("remote-url").value = "";
+  $("remote-token").value = "";
+  remoteStatus("");
+}
+
+async function loadRemoteInstances() {
+  try {
+    const r = await fetch("/api/remote-instances");
+    if (!r.ok) return;
+    const d = await r.json();
+    remoteInstancesCache = Array.isArray(d.instances) ? d.instances : [];
+    renderRemoteList();
+    if (remoteEditorOpen && remoteEditingId) {
+      const cur = remoteInstancesCache.find(x => x.id === remoteEditingId);
+      if (cur) {
+        $("remote-token").placeholder = t("settings_page.remote.013");
+      } else if (!remoteInstancesCache.some(x => x.id === remoteEditingId)) {
+        closeRemoteEditor();
+      }
+    }
+  } catch (e) { /* 静默: 设置页其余部分不受影响 */ }
+}
+
+async function saveRemoteInstance() {
+  const name = $("remote-name").value.trim();
+  const url = $("remote-url").value.trim();
+  const token = $("remote-token").value.trim();
+  const btn = $("btn-remote-save");
+  if (btn) btn.disabled = true;
+  remoteStatus(t("settings_page.remote.030"));
+  try {
+    const editing = remoteEditorOpen && remoteEditingId;
+    const resp = await fetch(
+      editing ? "/api/remote-instances/" + encodeURIComponent(remoteEditingId)
+              : "/api/remote-instances",
+      {
+        method: editing ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, url, token })
+      });
+    const d = await resp.json().catch(() => ({}));
+    if (resp.ok && d.ok) {
+      closeRemoteEditor();
+      await loadRemoteInstances();
+      if (typeof toast === "function") toast(t("settings_page.remote.026"));
+      if (typeof loadSessions === "function") loadSessions();
+    } else {
+      remoteStatus(d.detail || String(resp.status), true);
+    }
+  } catch (e) {
+    remoteStatus(String(e), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function testRemoteInstance() {
+  const btn = $("btn-remote-test");
+  if (btn) btn.disabled = true;
+  remoteStatus(t("settings_page.remote.005") + "…");
+  try {
+    const body = {
+      url: $("remote-url").value.trim(),
+      token: $("remote-token").value.trim()
+    };
+    if (remoteEditorOpen && remoteEditingId) body.instance_id = remoteEditingId;
+    const r = await fetch("/api/remote-instances/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const d = await r.json().catch(() => ({}));
+    remoteStatus(d.detail || String(r.status), !d.ok || !r.ok);
+  } catch (e) {
+    remoteStatus(String(e), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function retryRemoteInstance(id, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch("/api/remote-instances/" + encodeURIComponent(id) + "/test", {
+      method: "POST"
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const inst = remoteInstancesCache.find(x => x.id === id);
+      if (inst) {
+        inst.health = Object.assign({}, inst.health || {}, {
+          state: d.state || "unknown", status: d.status,
+          latency_ms: d.latency_ms, checked_at: Date.now() / 1000
+        });
+        renderRemoteList();
+      }
+      if (!d.ok && d.detail && typeof toast === "function") toast(d.detail);
+    } else if (d.detail && typeof toast === "function") {
+      toast(d.detail);
+    }
+  } catch (e) {
+    if (typeof toast === "function") toast(String(e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function removeRemoteInstance(inst) {
+  if (typeof confirmDialog === "function") {
+    const ok = await confirmDialog(t("settings_page.remote.029", { p0: inst.name || inst.url }), {
+      title: t("settings_page.remote.023"),
+      okText: t("settings_page.remote.023"),
+      danger: true
+    });
+    if (!ok) return;
+  }
+  try {
+    const r = await fetch("/api/remote-instances/" + encodeURIComponent(inst.id), { method: "DELETE" });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      if (typeof toast === "function") toast(d.detail || String(r.status));
+      return;
+    }
+    if (remoteEditingId === inst.id) closeRemoteEditor();
+    await loadRemoteInstances();
+    if (typeof loadSessions === "function") loadSessions();
+    if (typeof toast === "function") toast(t("settings_page.remote.011"));
+  } catch (e) {
+    if (typeof toast === "function") toast(String(e));
+  }
+}
+
+function startRemotePoll() {
+  if (remotePollTimer) return;
+  remotePollTimer = setInterval(async () => {
+    const modal = $("settings-modal");
+    if (!modal || !modal.classList.contains("open")) return;
+    const sec = document.querySelector('.sp-section-body[data-section="remote"]');
+    if (sec && sec.style.display === "none") return;
+    if (remotePollBusy) return;
+    remotePollBusy = true;
+    try { await loadRemoteInstances(); } finally { remotePollBusy = false; }
+  }, 4000);
+}
+
+function stopRemotePoll() {
+  if (remotePollTimer) { clearInterval(remotePollTimer); remotePollTimer = null; }
+}
+
+{
+  const addBtn = $("btn-remote-add");
+  if (addBtn) addBtn.onclick = () => openRemoteEditor(null);
+  const cancelBtn = $("btn-remote-cancel");
+  if (cancelBtn) cancelBtn.onclick = closeRemoteEditor;
+  const testBtn = $("btn-remote-test");
+  if (testBtn) testBtn.onclick = testRemoteInstance;
+  const saveBtn = $("btn-remote-save");
+  if (saveBtn) saveBtn.onclick = saveRemoteInstance;
+  for (const id of ["remote-name", "remote-url", "remote-token"]) {
+    const el = $(id);
+    if (el) el.addEventListener("input", () => remoteStatus(""));
+  }
+}
+
+function openSettings() {  themeDd.setValue(themePref());   // 每次打开回显当前值
   $("fs-ui-input").value = String(fsUiPref());
   $("fs-code-input").value = String(fsChatPref());
-  $("bg-bright").value = String(bgBrightPref());
-  $("bg-bright-val").textContent = String(bgBrightPref());
+  applyBgBrightness();   // 回显当前值并同步滑轨 --val 填充（含边界推导）
   syncAccentInput();  // 迭代次数: 未加载过(服务端值未知)时留空给 placeholder 兜底, 已知则回显
   if (state.serverMaxIter != null) $("set-max-iter").value = String(state.serverMaxIter);
   syncBrowserVisibilityControls();   // 浏览器可见性: 回显状态值, 未加载过给安全默认
+  loadBrowserStatus();               // 浏览器工具运行时状态（失败静默）
+  loadSearchStatus();                // 全文搜索: 分词器 + 索引状态（失败静默）
   loadProviders().then(renderProviderSettings);   // 拉取供应商配置并渲染
   loadMcpServers().then(renderMcpSettings);       // 拉取 MCP 配置与连接状态并渲染
+  loadRemoteInstances();                         // 远程实例列表 + 健康状态（失败静默）
+  startRemotePoll();                             // 设置页打开期间轮询健康状态
   renderAllowlistSettings();                      // 拉取命令白名单并渲染
   renderDenylistSettings();                       // 拒绝清单
   renderSensitivePathsSettings();                 // 用户敏感路径
@@ -953,6 +1258,7 @@ function openSettings() {
   if (cur) syncSettingsSection(cur);   // 回显当前节 + 标题（语言切换后重取词）
 }
 function closeSettings() {
+  stopRemotePoll();
   $("settings-modal").classList.remove("open");
   $("input").focus();
 }

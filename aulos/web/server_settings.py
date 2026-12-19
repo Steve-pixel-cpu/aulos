@@ -688,3 +688,157 @@ async def api_open_config():
     except Exception as e:
         raise HTTPException(status_code=500, detail=t("server_settings.041", {"p0": e}))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# 远程实例联邦: 多实例设置页图形化配置(委托 aulos.web.remote_instances)
+# ---------------------------------------------------------------------------
+
+from aulos.web import remote_instances as _ri
+
+
+def _remote_error(e: Exception):
+    if isinstance(e, _ri.RemoteNotFound):
+        raise HTTPException(status_code=404, detail=e.detail())
+    if isinstance(e, _ri.RemoteConfigError):
+        raise HTTPException(status_code=400, detail=e.detail())
+    raise e
+
+
+@app.get("/api/remote-instances")
+async def api_remote_instances_list():
+    """列出全部远程实例(token 只回 has_token, 绝不回传明文)。"""
+    instances = _ri.list_instances()
+    _ri.trigger_probes(instances)
+    return {"instances": [_ri.instance_view(i) for i in instances]}
+
+
+@app.post("/api/remote-instances")
+async def api_remote_instances_create(request: dict):
+    try:
+        inst = _ri.create_instance(
+            url=request.get("url"), token=request.get("token"),
+            name=request.get("name"))
+    except Exception as e:
+        _remote_error(e)
+    _ri.trigger_probe(inst)
+    return {"ok": True, "instance": _ri.instance_view(inst)}
+
+
+@app.put("/api/remote-instances/{instance_id}")
+@app.patch("/api/remote-instances/{instance_id}")
+async def api_remote_instances_update(instance_id: str, request: dict):
+    try:
+        inst = _ri.update_instance(
+            instance_id,
+            url=request.get("url") if "url" in request else None,
+            token=request.get("token") if "token" in request else None,
+            name=request.get("name") if "name" in request else None)
+    except Exception as e:
+        _remote_error(e)
+    _ri.trigger_probe(inst)
+    return {"ok": True, "instance": _ri.instance_view(inst)}
+
+
+@app.delete("/api/remote-instances/{instance_id}")
+async def api_remote_instances_delete(instance_id: str):
+    try:
+        _ri.delete_instance(instance_id)
+    except Exception as e:
+        _remote_error(e)
+    return {"ok": True}
+
+
+@app.post("/api/remote-instances/test")
+async def api_remote_instances_test(request: dict):
+    """测试未保存/编辑中的配置: url 与 token 各自独立解析生效值。"""
+    try:
+        return await _ri.test_connection(
+            instance_id=request.get("instance_id"),
+            url=request.get("url") or "",
+            token=request.get("token") or "")
+    except Exception as e:
+        _remote_error(e)
+
+
+@app.post("/api/remote-instances/{instance_id}/test")
+async def api_remote_instance_probe(instance_id: str):
+    """按已存配置立即重新探测并更新健康状态。"""
+    try:
+        return await _ri.test_connection(instance_id=instance_id)
+    except Exception as e:
+        _remote_error(e)
+
+
+@app.get("/api/remote-instances/{instance_id}/providers")
+async def api_remote_instance_providers(instance_id: str):
+    """代理远端模型列表: 选中远端会话时使用远端自己的 provider 配置。
+
+    只回传 id/name/enabled/models 与 active, 不透传远端 api_key/base_url。
+    """
+    inst = _ri.get_instance(instance_id)
+    if inst is None:
+        _remote_error(_ri.RemoteNotFound())
+    resp = await _ri.proxy_request(inst, "GET", "/api/providers")
+    if resp.status_code != 200:
+        return resp
+    try:
+        data = json.loads(resp.body)
+    except Exception:
+        raise HTTPException(status_code=502, detail=t("server_settings.048", {"p0": "invalid providers payload"}))
+    return _ri.sanitize_providers_payload(data)
+
+
+# ----- 旧单实例端点兼容(保留给旧调用方; 新 UI 一律用 /api/remote-instances) -----
+
+def _legacy_primary():
+    instances = _ri.list_instances()
+    if not instances:
+        return None
+    return next((i for i in instances if i.id == "legacy"), instances[0])
+
+
+@app.get("/api/remote-instance")
+async def api_remote_instance_get():
+    inst = _legacy_primary()
+    if inst is None:
+        return {"configured": False, "url": "", "has_token": False}
+    return {"configured": True, "url": inst.url, "has_token": True}
+
+
+@app.post("/api/remote-instance")
+async def api_remote_instance_set(request: dict):
+    try:
+        if request.get("enabled") is False:
+            inst = _legacy_primary()
+            if inst is not None:
+                _ri.delete_instance(inst.id)
+            return {"ok": True, "configured": False}
+        inst = _legacy_primary()
+        if inst is None:
+            created = _ri.create_instance(
+                url=request.get("url"), token=request.get("token"))
+            return {"ok": True, "configured": True, "url": created.url,
+                    "has_token": True}
+        updated = _ri.update_instance(
+            inst.id, url=request.get("url"),
+            token=request.get("token") if "token" in request else "",
+            name=None)
+        return {"ok": True, "configured": True, "url": updated.url,
+                "has_token": True}
+    except Exception as e:
+        _remote_error(e)
+
+
+@app.post("/api/remote-instance/test")
+async def api_remote_instance_test(request: dict):
+    """旧测试端点: 省略 url/token 时测当前已存配置。"""
+    try:
+        inst = _legacy_primary()
+        iid = inst.id if inst is not None else None
+        return await _ri.test_connection(
+            instance_id=iid,
+            url=request.get("url") or "",
+            token=request.get("token") or "")
+    except Exception as e:
+        _remote_error(e)

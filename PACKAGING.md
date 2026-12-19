@@ -10,8 +10,16 @@ build-exe.cmd both       REM 两种都打
 ```
 
 两种壳共用同一条后端流水线：装 PyInstaller → 把 `server.py` 冻结成
-`build\server\aulos-server.exe`（`static/` 已打入），之后按目标分别走 Tauri 或
-electron-builder。产物统一在 `dist\`。
+`build\server\aulos-server\` 目录（onedir：目录里是 `aulos-server.exe` + `_internal\`，
+`static/` 已打入），之后按目标分别走 Tauri 或 electron-builder。产物统一在 `dist\`。
+
+> **onedir（不是 onefile）**：启动时不需要把整个归档解到临时目录，也少一个
+> bootloader 父进程——启动更快、内存峰值更低、退出不留子进程。代价是后端从单个
+> exe 变成一个目录，安装包/资源映射都按目录处理（构建脚本已配好）。
+
+> **浏览器工具默认不打包**：需要 `browser_*` 工具时先 `set AULOS_BUNDLE_BROWSER=1`
+> （macOS/Linux: `AULOS_BUNDLE_BROWSER=1`）再跑打包脚本。默认包不含 playwright
+> driver，体积小约 100MB；此时调用浏览器工具会返回明确的"本构建未包含"提示。
 
 ### Tauri（默认）
 
@@ -46,14 +54,32 @@ WebView2 窗口加载本地服务；如果 8000 端口已有 aulos 在跑则直�
 `~/.aulos/port`；桌面壳读取该文件动态访问，无需人工干预。想固定端口可给后端传
 `--port` 参数或设置 `AULOS_PORT` 环境变量。
 
-## 桌面端的浏览器测试工具
+## 桌面端的浏览器测试工具（可选）
 
-桌面版自带 `browser_navigate` / `browser_snapshot` / `browser_click` /
-`browser_type` / `browser_console` 等浏览器工具（Playwright 驱动 headless
-Chromium），Agent 可实际操作 Web 系统做功能测试。冻结后端已把 Playwright
-driver 打进 exe（`--collect-all playwright`），无需 `playwright install`：
-启动渠道自动回退 chromium → 本机 Chrome → 本机 Edge（Win10/11 必有 Edge，
-等效零额外下载）；`AULOS_BROWSER_CHANNEL` 环境变量可强制指定渠道。
+`browser_navigate` / `browser_snapshot` / `browser_click` / `browser_type` /
+`browser_console` 等浏览器工具由 Playwright 驱动 headless Chromium，让 Agent
+能实际操作 Web 系统做功能测试。Playwright 不是基础依赖（`pyproject.toml` 的
+`browser` extra），默认安装/打包**不包含**它：
+
+- **默认构建**：不含 driver，后端体积小约 100MB。第一次调用浏览器工具会
+  提示未安装；打开 设置 → 行为 → 浏览器工具，点「安装浏览器支持」即可从
+  PyPI 下载官方 wheel（约 40MB，含 driver）解压到
+  `~/.aulos/browser_runtime`，无需重新打包。装好后可直接用本机 Chrome/Edge
+  运行；没有本机 Chromium 渠道时，可再点「安装 Chromium 内核」下载
+  Playwright 自带 Chromium（约 130MB）。不需要时点同一行的「卸载」即可删除
+  运行时（约 90MB；下次启动会顺带清掉被 DLL 占用而暂时改名的残留目录）。
+  Chromium 内核缓存会保留，因为它可能被其它 Playwright 安装共用。
+- **需要离线/开箱即用的构建**：
+  ```cmd
+  set AULOS_BUNDLE_BROWSER=1
+  build-exe.cmd
+  ```
+  （macOS/Linux 用 `AULOS_BUNDLE_BROWSER=1 ./scripts/build-xxx-tauri.sh`。）
+  这样会把 Playwright driver（`--collect-all playwright`，约 100MB）收进包，
+  无需 `playwright install`。启动渠道自动回退 chromium → 本机 Chrome →
+  本机 Edge（Win10/11 必有 Edge，等效零额外下载）；`AULOS_BROWSER_CHANNEL`
+  环境变量可强制指定渠道。
+- **源码运行**：`uv sync --extra browser` 然后 `playwright install chromium`。
 
 ## 分发给别人时要带的配置
 
@@ -89,11 +115,11 @@ UTF-8 不经转码；PowerShell 5.1 的 cmdlet 会按 ANSI(GBK) 转码，读 UTF
 | `build-exe.cmd` | 一键打包入口：装 PyInstaller → 冻结后端 → 按目标走 Tauri 或 Electron 打包 |
 | `scripts/make-latest.js` | 生成自动更新清单 `dist\latest.json`（版本号 + .sig 签名内容 + 下载直链） |
 | `scripts/publish.cmd` | 发布一个版本：校验在最新 main 上 → 打 `v<版本>` tag 推送（触发 CI 三平台构建发 Release）→ 本地兜底上传 |
-| `build/server/aulos-server.exe` | PyInstaller 产物（中间产物），`static/` 已打入 exe 内部 |
+| `build/server/aulos-server/` | PyInstaller onedir 产物（中间产物）：`aulos-server.exe` + `_internal\` |
 | `src-tauri/tauri.conf.json` | Tauri 配置：窗口、NSIS 打包、后端 exe 经 `bundle.resources` 进安装包 |
 | `src-tauri/src/main.rs` | 桌面壳主体：探活/拉后端/整树杀、令牌门禁、单实例、外部链接转系统浏览器、自动更新命令 |
 | `src-tauri/icons/icon.ico` | 应用图标（由 `static/icon.png` 转制，256px PNG 直嵌 ICO） |
-| `src-tauri/server/aulos-server.exe` | 打包前从 `build/server/` 复制来的后端（打包脚本自动做） |
+| `src-tauri/server/` | 打包前从 `build/server/aulos-server/` 整个目录镜像来的后端（打包脚本自动做） |
 
 ## 自动更新（Tauri 版）
 
@@ -181,6 +207,6 @@ main 是保护分支，**版本号改动也要走 PR**，发版必须在合并�
   装 [Git for Windows](https://git-scm.com/download/win) 后重启即可。
 - **端口**：默认 8000，被占自动避让 8010–8019（实际端口见 `~/.aulos/port`）；
   可用 `--port` 参数或 `AULOS_PORT` 环境变量固定。
-- **杀毒软件误报**：PyInstaller onefile 常见误报，可换 onedir（去掉 `--onefile`，并把
-  tauri.conf.json 的 resources 放行目录）或对 exe 做签名。
+- **杀毒软件误报**：PyInstaller 产物偶有误报（onedir 已比 onefile 少很多），必要时对
+  exe 做代码签名，或把安装目录加入白名单。
 - **改了前端代码要重新打包吗**：要。`static/` 是打进展物内部的，不是运行时从磁盘读的。

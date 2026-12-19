@@ -103,6 +103,7 @@ function handleServerMessage(msg, sid) {
     // 无任何自救路径(2026-10-21 现场: 面板有结果但卡仍"运行中")。
     else if (msg.type === "subagent_started") onSubagentStarted(msg, sid);
     else if (msg.type === "subagent_event") onSubagentEvent(msg, sid);
+    else if (msg.type === "subagent_sync_batch") onSubagentSyncBatch(msg, sid);
     else if (msg.type === "subagent_done") onSubagentDone(msg, sid);
 
     else if (msg.type === "tool_result") bumpUnread(sid);
@@ -149,6 +150,7 @@ function handleServerMessage(msg, sid) {
     case "turn_done":          onTurnDone(msg); break;
     case "subagent_started":   onSubagentStarted(msg, sid); break;
     case "subagent_event":     onSubagentEvent(msg, sid); break;
+    case "subagent_sync_batch": onSubagentSyncBatch(msg, sid); break;
     case "subagent_done":      onSubagentDone(msg, sid); break;
     case "session_renamed":    onSessionRenamed(msg); break;
     case "session_unarchived": onSessionUnarchived(msg); break;
@@ -474,7 +476,7 @@ function beginTurnLiveGroup(run, sid, col) {
     '<svg class="eg-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>';
   head.onclick = () => {
     const open = wrap.classList.toggle("collapsed");
-    head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
+    head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(-90deg)";
   };
   wrap.appendChild(head);
   const body = document.createElement("div");
@@ -511,7 +513,7 @@ function finalizeLiveExploreGroups(run, col) {
   if (bubbles.length && wrap.parentNode) {
     wrap.parentNode.insertBefore(bubbles[bubbles.length - 1], wrap.nextSibling);
   }
-  const left = body && body.querySelector(".tool-group, .think-row, .think-live-wrap, .msg.assistant");
+  const left = body && body.querySelector(".tool-group, .think-row, .think-live-wrap, .msg.assistant, .plan-card");
   if (!left) { wrap.remove(); return; }   // 纯聊天: 没有可折叠的过程
   const lbl = wrap.querySelector(".eg-worked-txt");
   if (lbl) lbl.textContent = fmtElapsed(Math.max(Date.now() - (wrap._t0 || Date.now()), 0));
@@ -614,10 +616,43 @@ function collapseFinishedToolGroups(col) {
 }
 
 /* Antigravity 风格探索过程折叠:
- * 对主消息列(.msg-col)内每个已结束轮次, 把最终结论气泡(.msg.assistant)之前的
- * 连续探索过程(工具分组 .tool-group / 思考行 .think-row / 过渡性助手说明 .msg.assistant)
- * 折叠为单行「已探索 N 步 · 耗时 ›」, 点开可回看完整轨迹;
- * 计划卡(.plan-card)、错误提示(.note.err)与运行中的分组始终保留在外不隐藏。 */
+ * 对主消息列(.msg-col)内每个已结束轮次, 把最终结论气泡(.msg.assistant)之外的
+ * 连续探索过程(工具分组 .tool-group / 思考行 .think-row / 过渡性助手说明 .msg.assistant /
+ * 已决议的计划卡 .plan-card)折叠为单行「已探索 N 步 · 耗时 ›」, 点开可回看完整轨迹;
+ * 错误提示(.note.err)、待批计划卡(仍挂着 .pr-choices)与运行中的分组始终保留在外不隐藏。
+ * 2026-12-17 用户反馈: 实施计划卡此前被显式跳过, 收口后永远挂在折叠组外面;
+ * 现在与其它探索节点一起收进组内(本轮已有活折叠组时补收进去, 不另起一组)。
+ * 注意计划卡在实时轮次里挂在活组外面, 收口时最后一条答复已移出组外——
+ * 它可能落在最终答复之后(DOM 序), 所以"最终答复之前"不再是折叠边界。 */
+
+/* 可折叠探索节点判定: 已决议的计划卡(.plan-card)也算——待批卡还挂着
+ * .pr-choices, 用户要就地批准/拒绝, 不能藏进折叠组。 */
+function isFoldableExploreNode(el) {
+  if (!el || !el.classList) return false;
+  if (el.id === "thinking" || el.classList.contains("explore-group")) return false;
+  if (el.classList.contains("perm-row")) return false;
+  if (el.classList.contains("note") && el.classList.contains("err")) return false;
+  if (el.classList.contains("plan-card")) return !el.querySelector(".pr-choices");
+  return el.classList.contains("tool-group") ||
+    el.classList.contains("think-row") ||
+    el.classList.contains("think-live-wrap") ||
+    (el.classList.contains("msg") && el.classList.contains("assistant"));
+}
+
+/* 把漏在折叠组外的节点补收进已有组: 两层组收进 .eg-trace, 活折叠组(单层)
+ * 收进 .eg-body。计划卡实时渲染时记了 _egAfter(出现时活组内最后一条),
+ * 按锚点插回保持时间顺序; 没记锚点(历史回放/组后新增)就追加到末尾。 */
+function foldNodeIntoExploreGroup(group, el) {
+  const trace = group.querySelector(".eg-trace");
+  const host = trace || group.querySelector(".eg-body") || group;
+  if (el.classList.contains("plan-card") && el._egAfter !== undefined) {
+    const a = el._egAfter;
+    if (a === null) { host.insertBefore(el, host.firstChild); return; }
+    if (a && a.parentNode === host) { host.insertBefore(el, a.nextSibling); return; }
+  }
+  host.appendChild(el);
+}
+
 function foldTurnExplorations(col) {
   if (!col || !col.classList || !col.classList.contains("msg-col")) return;
   const children = Array.from(col.children);
@@ -648,30 +683,37 @@ function foldTurnExplorations(col) {
         break;
       }
     }
-    if (finalIdx <= 0) continue;
-
-    // 收集最终答复之前的探索节点(跳过已折叠组/计划卡/错误横幅/忙碌转圈)
-    const foldable = [];
-    for (let i = 0; i < finalIdx; i++) {
-      const el = seg[i];
-      if (el.id === "thinking" || el.classList.contains("explore-group")) continue;
-      if (el.classList.contains("plan-card") || el.classList.contains("perm-row")) continue;
-      if (el.classList.contains("note") && el.classList.contains("err")) continue;
-      if (
-        el.classList.contains("tool-group") ||
-        el.classList.contains("think-row") ||
-        el.classList.contains("think-live-wrap") ||
-        (el.classList.contains("msg") && el.classList.contains("assistant"))
-      ) {
-        foldable.push(el);
+    // 本轮已有折叠组(活折叠组收口/已折叠过): 不再另起一组, 只把漏在组外的
+    // 探索节点补收进去——实时轮次里计划卡落在组外, 此前收口后永远挂在外面
+    const existing = seg.find(el => el.classList.contains("explore-group"));
+    if (existing) {
+      let moved = 0;
+      for (let i = 0; i < seg.length; i++) {
+        const el = seg[i];
+        if (i === finalIdx || el === existing) continue;
+        if (!isFoldableExploreNode(el)) continue;
+        foldNodeIntoExploreGroup(existing, el);
+        moved++;
       }
+      if (moved && finalIdx > 0) seg[finalIdx].classList.remove("cont");
+      continue;
+    }
+    if (finalIdx < 0) continue;
+
+    // 收集最终答复之外的探索节点(已决议计划卡一并收进; 待批卡/错误横幅/忙碌转圈跳过)。
+    // 计划卡可能落在最终答复之后(DOM 序), 也要收进来——否则又会挂在组外。
+    const foldable = [];
+    for (let i = 0; i < seg.length; i++) {
+      if (i === finalIdx) continue;
+      if (isFoldableExploreNode(seg[i])) foldable.push(seg[i]);
     }
     if (!foldable.length) continue;
 
     const toolGroups = foldable.filter(el => el.classList.contains("tool-group"));
     const midMsgs = foldable.filter(el => el.classList.contains("msg") && el.classList.contains("assistant"));
-    // 只有含工具调用或存在多步探索节点时才整体折叠(单次简短思考保持轻巧展示)
-    if (toolGroups.length === 0 && midMsgs.length === 0 && foldable.length < 2) continue;
+    const planCards = foldable.filter(el => el.classList.contains("plan-card"));
+    // 只有含工具调用/计划卡或存在多步探索节点时才整体折叠(单次简短思考保持轻巧展示)
+    if (toolGroups.length === 0 && midMsgs.length === 0 && !planCards.length && foldable.length < 2) continue;
 
     let toolCount = 0;
     let totalMs = 0;
@@ -713,7 +755,7 @@ function foldTurnExplorations(col) {
       hasDur ? fmtToolDur(wallMs) : "";
     head.onclick = () => {
       const open = wrap.classList.toggle("collapsed");
-      head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(180deg)";
+      head.querySelector(".eg-chev").style.transform = open ? "" : "rotate(-90deg)";
     };
 
     // 两层折叠(参考图): body 内第一行是摘要行(.eg-sub 灰底条, 可独立折叠),
@@ -729,7 +771,7 @@ function foldTurnExplorations(col) {
     sub.querySelector(".eg-label").textContent = label;
     sub.onclick = () => {
       const open = sub.classList.toggle("collapsed");
-      sub.querySelector(".eg-sub-chev").style.transform = open ? "" : "rotate(180deg)";
+      sub.querySelector(".eg-sub-chev").style.transform = open ? "" : "rotate(-90deg)";
       trace.hidden = open;
     };
     const trace = document.createElement("div");
@@ -795,6 +837,12 @@ function formatExploreSummary(stats, toolCount, nodeCount, totalMs, isEn) {
 }
 
 function describeInput(raw, name) {  // 卡片标题一行摘要: JSON 先取 command/path 等关键字段，失败展示原文
+  // 历史回放的 input 已是对象(jsonl 反序列化), 实时是 JSON 字符串——
+  // 统一字符串化, 否则 String(对象) = "[object Object]" 成为卡片标题
+  // (20261219: 胶囊/卡片标题显示 [object Object])。
+  if (raw && typeof raw === "object") {
+    try { raw = JSON.stringify(raw); } catch (e) { /* 保底 */ }
+  }
   const clip = (s) => {
     const t = String(s || "").replace(/\s+/g, " ").trim();
     // 前 78 + 尾 12: 正则/长路径类参数尾段往往才是识别关键, 纯前缀
@@ -976,12 +1024,32 @@ function completeToolCard(row, { is_error, denied, result_meta, output, duration
   // 现场）。is_error 不升级: 错误回执保留原文供排障。
   if (row.dataset.tool === "agent_tool" && !row._saAgentId && !is_error && !denied) {
     const m = /agent_id:\s*([A-Za-z0-9_-]+)/.exec(String(output || ""));
-    if (m) upgradeToSubagentCard(row, m[1]);
+    if (m) {
+      upgradeToSubagentCard(row, m[1]);
+      // 回执里的 status 就是 spawn 时刻的 manifest 状态: "running" = worker
+      // 还活着 → 收口置"run"而非无脑翻绿。此前无条件 setToolState(ok),
+      // 历史回放 / started 丢失 / remote 会话（无流记录可纠正）三场景下,
+      // 运行中的 worker 卡全被翻绿, 胶囊因此永不出现（20261219 现场:
+      // 界面上的 Running 徽标来自 Waiting 行, sa-card 本体是绿的）。
+      // 回执 completed（瞬间跑完）才翻绿; 运行与否仍归 done 翻转。
+      if (/status:\s*running/.test(String(output || ""))) {
+        setToolState(row, "run");
+        row._saSpawnRunning = true;   // 标志位: 收口分支不再翻绿
+        // 胶囊是"当前会话"语义: 该卡属于当前前台会话才刷新
+        if (row._saRun && pinnedRun === row._saRun) saRenderLiveBar();
+        else if (row._saRun === runOf(state.sessionId)) saRenderLiveBar();
+      }
+    }
   }
   if (denied) {
     setToolState(row, "denied");
   } else if (is_error) {
     setToolState(row, "err");
+  } else if (row._saSpawnRunning) {
+    // agent_tool spawn 回执 running 分支刚置的"运行中"——不再翻绿。
+    // 标志位精确限定: 普通 tool_use 卡的 run 态仍正常收口翻 ok。
+    // （此前 run 在这里被无条件的 ok 分支立刻覆盖, 等于没改。）
+    row._saSpawnRunning = false;
   } else {
     setToolState(row, "ok");
   }
@@ -1431,8 +1499,9 @@ function openSaPanel(agentId, cardRef) {
   body.scrollTop = body.scrollHeight;   // 打开即看最新
 }
 
-function closeSaPanel() {
+function closeSaPanel(opts) {
   const card = _saOpenCard;
+  const agentId = _saOpenAgent;
   _saOpenAgent = null;
   _saOpenCard = null;
   $("pane").classList.remove("sa-open");
@@ -1441,6 +1510,27 @@ function closeSaPanel() {
     card.classList.remove("sa-open-in-panel");
   }
   if (state.sessionId) saRenderTabs(runOf(state.sessionId));
+  // 面板 ✕ = 关面板 + 终止该子代理: 用户点面板右上角 ✕ 的心智是
+  // "停掉它"(20261219 现场: 只收面板, worker 思考流还在跑, 红点仍转,
+  // 再次打开面板还在动)。仅 worker 仍运行时发 cancel; 终态信封回来后
+  // 卡片/胶囊自动收敛。切会话触发的收起(skipCancel)不取消——那只是
+  // 换个地方看, 不是要杀掉它。
+  if (agentId && !(opts && opts.skipCancel) &&
+      card && card.dataset.state === "run") {
+    // UI 立即止血: 关面板即视为用户要它停——思考滚动/转圈当场停住,
+    // 不等终态信封(远端实例未升级时 cancel 404, 信封永远不来,
+    // 面板关了思考还在滚——20261219 remote 现场)。真正的状态翻转
+    // 仍以 done 信封/回放 ok 为准, 这里只是视觉收口。
+    card._saCurTool = null;
+    const stEl = card.querySelector(".tstate");
+    if (stEl) stEl.textContent = t("ws_handlers.035");   // 已中断
+    if (typeof saRenderLiveBar === "function") saRenderLiveBar();
+    fetch(`/api/sessions/${state.sessionId}/agents/${agentId}/cancel`,
+          { method: "POST" }).then(r => {
+      if (!r.ok) console.warn("[sa-panel] cancel failed:", r.status,
+                              r.status === 404 ? "— remote instance needs upgrade" : "");
+    }).catch(() => {});
+  }
 }
 
 $("sa-close").onclick = () => closeSaPanel();
@@ -1448,7 +1538,7 @@ $("sa-close").onclick = () => closeSaPanel();
 /* 切会话时同步侧栏: 面板开着 → 先把列搬回原卡片（卡片留在原会话的
  * 消息流里, 事件照常写入）, 面板收起; 切回该会话后用户可再点开。 */
 function syncSaPanelForActiveSession() {
-  if (_saOpenAgent) closeSaPanel();
+  if (_saOpenAgent) closeSaPanel({ skipCancel: true });   // 切会话只收面板, 不杀 worker
 }
 
 /* agent_tool 工具卡 → 子智能体卡片升级: 建 head/body/stream 结构,
@@ -1499,7 +1589,7 @@ function upgradeToSubagentCard(card, agentId, sid) {
   card.classList.add("sa-toggle");
   card.onclick = (ev) => {
     if (ev.target.closest("button, a")) return;   // 不挡卡内交互
-    if (_saOpenAgent === agentId) { closeSaPanel(); return; }
+    if (_saOpenAgent === agentId) { closeSaPanel({ skipCancel: true }); return; }   // 点卡收起: 只收面板不杀 worker
     openSaPanel(agentId);
   };
   // 登记进正确的 run: 实时事件用事件所属会话(sid); 历史回放（分片渲染
@@ -1576,6 +1666,101 @@ function onSubagentStarted(msg, sid) {
   setToolState(card, "run");
   // 面板开着: 新代理立即出现在选项卡里
   if (sid === state.sessionId && _saOpenAgent) saRenderTabs(runOf(sid));
+  // Rune 视角: 主流程输入卡顶部的常驻"运行中"指示条 +1
+  if (sid === state.sessionId) saRenderLiveBar();
+}
+
+/* 卡片状态行显示"在跑什么": tool_use_started 把 .tstate 文本临时换成
+ * "运行中 · 工具名", tool_result 后恢复。不开面板也能看到子代理此刻
+ * 在执行什么（Rune 式实时视角: 正在跑几个 → 见 #sa-live, 在跑什么 →
+ * 这里 + 卡片本体）。 */
+function saNoteCurrentTool(card, toolName) {
+  const stEl = card.querySelector(".tstate");
+  if (!stEl) return;
+  card._saCurTool = toolName || null;
+  if (card.dataset.state === "run") {
+    stEl.textContent = toolName
+      ? t("ws_handlers.123", { p0: toolName })
+      : t("ws_handlers.031");
+  }
+}
+
+/* 重建悬浮胶囊（#sa-live, Rune 视角）: 只显示**当前前台会话**的运行中
+ * 子代理——全局回合队列同一时刻只有一个会话在跑, 跨会话聚合没有意义,
+ * 反而诱导用户点胶囊跳走、打断当前对话。悬浮形态保留: fixed 右下角,
+ * 与对话布局解耦, 全终态隐藏。切换会话时由 syncSaLiveBarForActiveSession
+ * 重渲染, 防止残留上个会话的胶囊。 */
+function saRenderLiveBar() {
+  const bar = $("sa-live");
+  if (!bar) return;
+  bar.innerHTML = "";
+  const run = runOf(state.sessionId);
+  const pills = [];
+  for (const [agentId, card] of Object.entries((run && run.subagents) || {})) {
+    if (card && card.isConnected && card.dataset.state === "run") {
+      pills.push([agentId, card]);
+    }
+  }
+  if (!pills.length) { bar.hidden = true; return; }
+  bar.hidden = false;
+  // 单代理只显示胶囊本身; ≥2 才加计数头（小, 不喧宾夺主）
+  if (pills.length > 1) {
+    const head = document.createElement("span");
+    head.className = "sa-live-head";
+    head.textContent = t("ws_handlers.124", { p0: pills.length });
+    bar.appendChild(head);
+  }
+  for (const [agentId, card] of pills) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "sa-live-pill";
+    // 加载图标 = 开机页状态行的均衡器条(boot-eq 同构): 四根竖条波浪起伏
+    const eq = document.createElement("span");
+    eq.className = "sa-live-eq";
+    eq.innerHTML = "<span></span><span></span><span></span><span></span>";
+    const label = document.createElement("span");
+    label.className = "sa-live-label";
+    const zh = SUB_TYPE_LABEL[card.dataset.saType] || card.dataset.saType || "";
+    const desc = (card.querySelector(".tdesc") || {}).textContent || "";
+    const cur = card._saCurTool
+      ? t("ws_handlers.125") + card._saCurTool : "";
+    label.textContent = cur || desc || zh || agentId.slice(0, 8);
+    if (cur) label.title = (desc || zh) + " — " + cur;
+    b.appendChild(eq);
+    b.appendChild(label);
+    b.onclick = () => openSaPanel(agentId, card);
+    // 单代理停止（agent_cancel 的 HTTP 面）: 点 ✕ 直接取消该 worker。
+    // 终态信封由服务端 cancel 端点广播回来（subagent_done.failed）,
+    // 这只发请求; 失败静默——胶囊会在 done 到达时自行收敛。
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "sa-live-stop";
+    stop.title = t("ws_handlers.126");
+    stop.textContent = "✕";
+    stop.onclick = (e) => {
+      e.stopPropagation();
+      fetch(`/api/sessions/${state.sessionId}/agents/${agentId}/cancel`,
+            { method: "POST" }).then(r => {
+        // 404 = 运行中的 server 是旧代码（无 cancel 端点）——打到控制台
+        // 提示重启, 不静默吞掉（真实事故: 点 ✕ 毫无反应, 请求被 404 拒了）
+        if (!r.ok) {
+          console.warn("[sa-live] cancel failed:", r.status,
+                       r.status === 404 ? "— server restart needed" : "");
+        }
+      }).catch(() => {});
+    };
+    b.appendChild(stop);
+    bar.appendChild(b);
+  }
+}
+
+/* 会话切换时重渲染胶囊: selectSession 换了 sessionId 但胶囊不会自己
+ * 重绘（生命周期事件只在本会话有动静时触发）——不重绘会残留上个会话
+ * 的运行中胶囊（假象: 那个会话的子代理确实可能还在后台跑, 但胶囊的
+ * 语义是"当前会话正在跑什么", 不跟随前台就是错的）。与
+ * syncSaPanelForActiveSession 同一挂载点。 */
+function syncSaLiveBarForActiveSession() {
+  saRenderLiveBar();
 }
 
 /* 子代理内部事件 → 伪会话 id 复用现有渲染管线。colOf(伪 id) 被 app.js
@@ -1584,6 +1769,7 @@ function onSubagentEvent(msg, sid) {
   const run = runOf(sid);
   const card = saCardOf(run, msg.agent_id);
   if (!card) return;   // 乱序兜底: started 会建卡; 没卡就丢（子代理结果仍经 agent_wait 可见）
+  card._saEvCount = (card._saEvCount || 0) + 1;   // 已渲染事件数（sync 去重游标）
   const inner = msg.event || {};
   const pseudo = "sub:" + msg.agent_id;
   switch (inner.type) {
@@ -1593,9 +1779,18 @@ function onSubagentEvent(msg, sid) {
     case "thinking_delta":     onThinkingDelta(inner, pseudo); break;
     case "thinking_end":       onThinkingEnd(inner, pseudo); break;
     case "text_delta":         onTextDelta(inner, pseudo); break;
-    case "tool_use_started":   onToolUseStarted(inner, pseudo); break;
+    case "tool_use_started":
+      onToolUseStarted(inner, pseudo);
+      // 卡片状态行显示"在跑什么"（tool_result 事件到达时恢复）
+      saNoteCurrentTool(card, inner.name);
+      if (sid === state.sessionId) saRenderLiveBar();
+      break;
     case "tool_use":           onToolUse(inner, pseudo); break;
-    case "tool_result":        onToolResult(inner, pseudo); break;
+    case "tool_result":
+      onToolResult(inner, pseudo);
+      saNoteCurrentTool(card, null);
+      if (sid === state.sessionId) saRenderLiveBar();
+      break;
     default: return;
   }
   if (card.classList.contains("sa-open")) scrollToBottom();   // 面板停泊时跟随主列滚动（防御性: 现已无内联展开路径）
@@ -1642,6 +1837,39 @@ function addSaTaskBubble(text, col) {
   return addUserBubble(text, null, col);
 }
 
+/* ---------- WS 重连追平（subagent_sync_batch）----------
+ * 纯断线重连（不刷新页面）时, 断开窗口内的子代理事件在 /messages 里
+ * 不可见（页面没重载, 不会走 replaySubagentStreams）。服务端在建连
+ * 时对仍在跑的 agent 逐个补发全量事件; 这里按卡上 _saEvCount 游标
+ * 去重: 只喂 [count, len) 区间——重放是幂等续播, 不是重画。
+ * 无卡（started 丢失的极端时序）: 用 started 同构消息兜底建卡再续播。
+ * 前端刻意不信任后端的 has_card 判断——DOM 状态只有前端知道。 */
+function onSubagentSyncBatch(msg, sid) {
+  const run = runOf(sid);
+  for (const ag of msg.agents || []) {
+    const agentId = ag.agent_id;
+    let card = saCardOf(run, agentId);
+    if (!card) {
+      onSubagentStarted({ agent_id: agentId,
+                          subagent_type: ag.subagent_type || "",
+                          description: ag.description || "" }, sid);
+      card = saCardOf(run, agentId);
+      if (!card) continue;
+    }
+    const events = ag.events || [];
+    const rendered = card._saEvCount || 0;
+    for (let i = rendered; i < events.length; i++) {
+      onSubagentEvent({ type: "subagent_event",
+                        agent_id: agentId, event: events[i] }, sid);
+    }
+    // 续播后指示条/tabs 对齐一次
+    if (sid === state.sessionId) {
+      if (card.dataset.state === "run") saRenderLiveBar();
+      if (_saOpenAgent) saRenderTabs(run);
+    }
+  }
+}
+
 function onSubagentDone(msg, sid) {
   const run = runOf(sid);
   const card = saCardOf(run, msg.agent_id);
@@ -1671,6 +1899,8 @@ function onSubagentDone(msg, sid) {
   }
   // 侧栏开着: 选项卡状态点同步翻转（当前 tab 着色）
   if (sid === state.sessionId) saRenderTabs(runOf(sid));
+  // Rune 视角: 终态后指示条 -1（卡片 state 已翻, 重渲染即可）
+  if (sid === state.sessionId) saRenderLiveBar();
   // 嵌套流收口: sweep 悬空的内部工具卡（子代理崩溃时结果事件永远不来）
   sweepPendingToolCards(runOf("sub:" + msg.agent_id));
   // 悬空的思考行/正文气泡同样要收口——worker 撞预算/崩溃被掐时
@@ -1688,7 +1918,11 @@ function onSubagentDone(msg, sid) {
 /* 轮次收口: 把该会话所有还挂在"运行中"的工具卡统一闭合为"已中断"
  * （被打断/异常/断连丢事件, 结果永远来不了）。 */
 function sweepPendingToolCards(run) {
-  const sweep = c => { if (c && c.dataset.state === "run") setToolState(c, "stopped"); };
+  // .sa-card(子代理卡)不在 sweep 之列: 它的生命周期由 subagent_done /
+  // 回放 ok / cancel 补发 done 管理, 与 Leader 轮次无关——agent_wait
+  // 收尾时 worker 可能还在跑, 轮次收口不该把子代理卡标"已中断"
+  // (20261219: 回放置 run 后被 turn_done 扫成 stopped, 胶囊再度消失)。
+  const sweep = c => { if (c && c.dataset.state === "run" && !c.classList.contains("sa-card")) setToolState(c, "stopped"); };
   Object.values(run.liveToolCards || {}).forEach(sweep);
   Object.values(run.toolResultIndex || {}).forEach(sweep);
   run.liveToolCards = {};
@@ -1986,7 +2220,7 @@ function onPermissionRequest(msg, sid) {
       live.classList.remove("collapsed");
       live._userOpen = true;
       const chev = live.querySelector(".eg-head .eg-chev");
-      if (chev) chev.style.transform = "rotate(180deg)";
+      if (chev) chev.style.transform = "rotate(-90deg)";
     }
     anchor.insertAdjacentElement("afterend", row);
   } else {
@@ -2064,6 +2298,11 @@ function renderPlanCard(msg, sid2, run) {
   card.appendChild(head);
   card.appendChild(buildPermChoices(msg.request_id, sid2, t("ws_handlers.078"), t("ws_handlers.079")));
   attachPlanCardReopen(card, planTextOf(msg.input));
+  // 收口折叠锚点: 轮次收口时计划卡要被收进本轮折叠组(.explore-group),
+  // 记下它出现时活折叠组内最后一条——补收时插在锚点之后保持时间顺序
+  // (null = 当时组内为空; 没有活组则不记, 收口按追加处理)
+  const lb = liveBodyOf(run, sid2);
+  if (lb && lb.classList.contains("eg-body")) card._egAfter = lb.lastElementChild || null;
   colOf(sid2).appendChild(card);
   if (active) scrollToBottom();
 }
@@ -3022,14 +3261,19 @@ async function sendCurrent() {
   let sid = state.sessionId;
   let firstWorkdir = "";
   let draftMode = null, draftPlan = null;
+  let draftRemote = null, draftRemoteModel = null;
   if (wasDraft) {
     firstWorkdir = state.draftDir || "";
     draftMode = state.draftMode;
     draftPlan = state.draftPlan;
+    draftRemote = state.draftRemote;         // 远端目标: 远程分组"+"进入的草稿
+    draftRemoteModel = state.draftRemoteModel;
     state.draft = false;         // 同步收编: POST 期间切走/再开新草稿都不会与本流程交错(防双开)
     state.draftDir = null;       // 已转正: 预选项目用完即清
     state.draftMode = null;
     state.draftPlan = null;
+    state.draftRemote = null;
+    state.draftRemoteModel = null;
   }
   const run = curRun();
   const busy = !!(run && run.busy);
@@ -3040,15 +3284,36 @@ async function sendCurrent() {
       const r = await fetch("/api/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workdir: firstWorkdir }),   // 创建即绑定项目, 列表立刻归组
+        // instance_id = 远端新建: 服务端透传远端 POST 并回命名空间 id
+        body: JSON.stringify({ workdir: firstWorkdir, instance_id: draftRemote || undefined }),
       });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      sid = (await r.json()).id;
+      if (!r.ok) {
+        let detail = "";
+        try { detail = (await r.json()).detail || ""; } catch {}
+        throw new Error(detail || ("HTTP " + r.status));
+      }
+      const created = await r.json();
+      sid = created.id;
+      const createdWd = created.workdir || firstWorkdir || null;
+      if (draftRemote) {
+        // 乐观入库: 远端列表缓存已由服务端同步注入, 但侧栏不必等下一次
+        // loadSessions——现在就让"新任务"出现在远程分组里
+        const meta = (state.remoteInstances || []).find(m => m.id === draftRemote) || {};
+        const rawSid = sid.split(":").slice(2).join(":");
+        state.sessions.unshift({
+          id: sid, remote: true, instance_id: draftRemote,
+          instance_name: meta.name || "", remote_id: rawSid,
+          title: "", mtime: Date.now() / 1000, message_count: 0,
+          workdir: createdWd, pinned: false, archived: false,
+        });
+      }
     } catch (e) {
       state.draft = true;          // 输入框内容没动过, 用户可直接重试
       state.draftDir = firstWorkdir || null;
       state.draftMode = draftMode;
       state.draftPlan = draftPlan;
+      state.draftRemote = draftRemote;
+      state.draftRemoteModel = draftRemoteModel;
       toast(t("ws_handlers.116") + e.message);
       return;
     }
@@ -3152,6 +3417,12 @@ async function sendCurrent() {
     myRun.permissionMode = mkModeValue(base, plan);
     myRun.planActive = plan;
     sendWs({ type: "set_permission_mode", mode: base, plan }, sid);
+  }
+  // 远端草稿预选的模型: 同样先于首条消息切换（远端校验 provider/model）
+  if (draftRemoteModel) {
+    const [rp, rm] = draftRemoteModel.split("|");
+    myRun.modelKey = draftRemoteModel;
+    sendWs({ type: "set_model", provider_id: rp, model_id: rm }, sid);
   }
   sendWs({ type: "user", text, attachments, workdir: firstWorkdir, qid }, sid);
 }

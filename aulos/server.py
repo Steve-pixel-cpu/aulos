@@ -49,12 +49,14 @@ for _gst_var in ("GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0",
     _os_env.environ.pop(_gst_var, None)
 
 import base64
+import errno
 import json
 import os
 import platform
 import queue
 import re
 import secrets
+import select
 import shutil
 import subprocess
 import sys
@@ -71,8 +73,6 @@ from typing import Callable, Optional
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-
-import anthropic
 
 from aulos.api_client import (
     ClaudeApiClient,
@@ -112,6 +112,10 @@ from aulos.main import (
 )
 from aulos.mcp_client import MCP_TOOL_PREFIX, get_mcp_manager
 from aulos import retry
+
+# 远程实例联邦: 多实例注册表 + 会话级请求透传(历史/改题/归档/WS 等)
+from aulos.web import remote_instances as remote
+
 from aulos.models import (
     Message,
     Session,
@@ -406,6 +410,7 @@ def _api_client_for(web_session):
         model=web_session.model_id or "", base_url=base_url,
         tools=TOOLS, emit_output=False,
         thinking_level=runtime_config.thinking_level(),
+        max_output_tokens=runtime_config.max_output_tokens(),
         on_retry=_mirror_rate_limit_retry,
         should_stop_provider=_should_stop_now,
         on_event_provider=lambda: _mirror_on_event(dispatch.current_sink()),
@@ -484,7 +489,8 @@ def _reconcile_orphan_agents() -> None:
         print(f"[aulos] 启动对账: {n} 个上次进程遗留的 running agent 已标记为 failed")
 
 
-app.router.add_event_handler("startup", _reconcile_orphan_agents)
+# 20261215: 不再直接挂 startup——见文件后部 _startup_maintenance（后台线程执行，
+# Application startup complete 不再等 250+ 会话文件扫盘）。
 
 
 def _subagent_event_sink(session_id: Optional[str]):
@@ -503,8 +509,15 @@ def _subagent_event_sink(session_id: Optional[str]):
         return None
 
     web_session = _sessions[session_id]
-    persister = _StreamPersister(session_id)
-    _SUBAGENT_PERSISTERS[session_id] = persister
+    # 同会话复用已有 persister, 不新建——每次调用都换实例会让 worker
+    # 手里攥着旧实例、终态 ok 写进被顶掉的缓冲, 磁盘上永远 ok=None
+    # （真实事故: cancel 端点另取 sink → 新 persister 空缓冲, finish()
+    # 无流可冲, 已取消的子代理重启后仍被判"运行中"）。persister 全程
+    # 持锁, 跨线程共用同一实例是设计内的。
+    persister = _SUBAGENT_PERSISTERS.get(session_id)
+    if persister is None:
+        persister = _StreamPersister(session_id)
+        _SUBAGENT_PERSISTERS[session_id] = persister
 
     # emits 为空（spawn 恰逢所有连接断开）不再整条丢弃: 广播空转
     # (broadcast 对零连接安全), 流仍写持久化缓冲——重连后走历史
@@ -583,12 +596,57 @@ class _StreamPersister:
             pass
         b["events"] = []
 
+    def snapshot(self) -> dict[str, dict]:
+        """各 agent 未冲刷缓冲的只读快照（运行中刷新追平用）。
 
-def _subagent_persister(session_id: Optional[str]):
-    """取回该会话的流持久化缓冲（终态冲刷用）。无则 None。"""
-    if not session_id:
-        return None
-    return _SUBAGENT_PERSISTERS.get(session_id)
+        delta 在工具事件分界才落盘, 断开窗口内新连接只能从磁盘读到
+        上一个分界之前的内容——这里把仍在内存里的尾部事件并进去,
+        /messages 响应即可覆盖"上次冲刷 → 现在"的缺口。不清空缓冲:
+        下一批冲刷会整段重复写, 由 get_subagent_streams 的续接语义
+        聚合（重复事件由前端幂等渲染, 文本 delta 重放只是重画同段）。"""
+        with self._lock:
+            return {aid: {"events": list(b["events"]),
+                          "ok": b["ok"], "duration_s": b["dur"]}
+                    for aid, b in self._buf.items() if b["events"]}
+
+
+def merge_stream_snapshots(streams: dict[str, dict],
+                           session_id: Optional[str]) -> dict[str, dict]:
+    """磁盘流记录 + 运行中 persister 内存缓冲 → 前端回放用的完整视图。
+
+    运行中的 agent 磁盘上可能只有到上个工具分界的事件; 快照尾部
+    (未冲刷 delta) 追加到对应 agent 的 events 之后, ok 保持 None——
+    前端据此保持"运行中"卡片态而不是假绿。
+
+    Manifest 终态对账（兜底）: ok=None 且 manifest 已终态 → 按 manifest
+    纠偏（ok/duration）。历史事故链路造成的 ok 丢失（persister 被顶掉/
+    worker 卡在长工具调用里没发 done 就被杀）会让流记录永远 None, 重启
+    后回放把已死的 worker 当运行中——manifest 的 failed/completed 是
+    终态权威（_persist_terminal_state 原子落盘, 且不可降级覆盖）。"""
+    merged = {aid: dict(s) for aid, s in streams.items()}
+    try:
+        for m in get_orchestrator().list_agents():
+            aid = m.agent_id
+            if m.status not in ("completed", "failed"):
+                continue
+            agg = merged.get(aid)
+            if agg is not None and agg.get("ok") is None:
+                failed = m.status == "failed"
+                merged[aid] = dict(agg, ok=not failed,
+                                   duration_s=agg.get("duration_s"))
+    except Exception:
+        pass                       # 编排器不可用（CLI/测试桩）: 原样返回
+    p = _SUBAGENT_PERSISTERS.get(session_id or "")
+    if p is None:
+        return merged
+    snap = p.snapshot()
+    if not snap:
+        return merged
+    for aid, tail in snap.items():
+        agg = merged.setdefault(
+            aid, {"events": [], "ok": None, "duration_s": None})
+        agg["events"] = list(agg.get("events") or []) + list(tail["events"])
+    return merged
 
 
 _SUBAGENT_PERSISTERS: dict[str, _StreamPersister] = {}
@@ -611,6 +669,54 @@ def _session_stop_flag(session_id: str) -> Optional[Callable[[], bool]]:
 
 from aulos.agent_tools import set_session_stop_bridge
 set_session_stop_bridge(_session_stop_flag)
+
+
+def _stream_tail_of(session_id: str, agent_id: str,
+                    max_chars: int = 1500) -> str:
+    """agent_tools 的流尾部桥: 指定子代理最近活动的紧凑文本视图。
+
+    数据源 = 磁盘流记录 + persister 未冲刷缓冲（同 /messages 的合并
+    口径）, 从尾往前收集事件直到字符预算。agent_status 运行中附加此
+    尾部, Leader 在对话通道即可"随时看输出"。查无流返回空串。"""
+    try:
+        streams = merge_stream_snapshots(
+            store.get_subagent_streams(session_id), session_id)
+    except Exception:
+        return ""
+    agg = streams.get(agent_id)
+    if not agg:
+        return ""
+    lines: list[str] = []
+    used = 0
+    for ev in reversed(agg.get("events") or []):
+        et = ev.get("type", "")
+        if et == "tool_use_started":
+            line = f"→ {ev.get('name', '?')} (started)"
+        elif et == "tool_use":
+            inp = str(ev.get("input", ""))[:120]
+            line = f"→ {ev.get('name', '?')} {inp}".rstrip()
+        elif et == "tool_result":
+            mark = "!" if ev.get("is_error") else "✓"
+            out = str(ev.get("output", ""))
+            line = f"{mark} {ev.get('name', '?')} -> {out[:120]}".rstrip()
+        elif et == "text_delta":
+            line = f"» {str(ev.get('text', ''))[:200]}"
+        elif et == "thinking_delta":
+            line = f"… {str(ev.get('text', ''))[:120]}"
+        elif et == "user_message":
+            line = f"task: {str(ev.get('text', ''))[:120]}"
+        else:
+            continue
+        if used + len(line) > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    lines.reverse()
+    return "\n".join(lines)
+
+
+from aulos.agent_tools import set_stream_tail_bridge
+set_stream_tail_bridge(_stream_tail_of)
 
 
 class EmittingToolRegistry(ToolRegistry):
@@ -651,9 +757,29 @@ class EmittingToolRegistry(ToolRegistry):
         return result
 
 
+# MCP 连接是启动最慢的一环（用户 5 台服务器实测 ~1.3s）且只影响工具能力,
+# 不该挡首屏: 这里的 registry 先只装内置/浏览器/技能工具, MCP 由 main()
+# 在 uvicorn 起来前启动的后台线程补挂（见 _warm_mcp_tools）。测试不跑
+# main(), event 预置为已就绪, 不会卡住任何用例。
 registry = EmittingToolRegistry(build_registry(
-    runtime_config.mcp_servers(),
-    discover_skills(Path.cwd(), USER_DIR)))
+    skills=discover_skills(Path.cwd(), USER_DIR)))
+
+_mcp_ready = threading.Event()
+_mcp_ready.set()   # 默认就绪: 未触发预热（测试/CLI import）时不阻塞首轮
+
+
+def _warm_mcp_tools() -> None:
+    """后台连接 MCP 并补挂工具; 首轮若先到会等 _mcp_ready（最多 4s）。
+
+    连接失败/超时也置 event: MCP 是增强能力, 不能挡住对话。"""
+    servers = runtime_config.mcp_servers()
+    try:
+        if servers:
+            _attach_mcp_tools(registry._inner, servers)
+    except Exception as exc:
+        print(f"[aulos] MCP 后台连接跳过: {exc}", flush=True)
+    finally:
+        _mcp_ready.set()
 
 
 # ============================================================================
@@ -1027,7 +1153,10 @@ def _backfill_session_models() -> int:
         return 0   # 全局无效: 维持跟随语义, 不落垃圾记录
     n = 0
     for sid in store.list_sessions():
-        if store.get_model(sid) == (None, None):
+        # 复用元数据缓存的 _has_model_record: 区分「无记录」与「显式清空
+        # 覆盖」（有 ModelRecord 但 model_id=None 表示用户主动跟随全局, 不
+        # 应被启动回填改写成 active）
+        if not store.session_has_model_record(sid):
             store.set_model(sid, str(active["provider"]), str(active["model"]))
             n += 1
     return n
@@ -1043,7 +1172,7 @@ def _startup_backfill_models() -> None:
         print(f"[aulos] session model backfill skipped: {exc}", flush=True)
 
 
-app.router.add_event_handler("startup", _startup_backfill_models)
+# 20261215: 与孤儿对账一起挪到 _startup_maintenance 后台线程。
 
 
 def load_runtime_for(web_session: WebSession) -> None:
@@ -1434,6 +1563,9 @@ def _spawn_turn_thread(web_session: WebSession, text: str,
             web_session.runtime.set_cancel_check(
                 lambda: web_session.stop_requested)
         TOOL_CANCEL_CHECK.set(lambda: web_session.stop_requested)
+        # 首轮赶在 MCP 后台连接完成前: 等一小会儿让工具补挂到位（通常已
+        # 就绪）。超时则照常开跑, 本轮可能暂时没有 mcp__ 工具, 下一轮恢复。
+        _mcp_ready.wait(timeout=4.0)
         try:
             summary = web_session.runtime.run_turn(text, prompter,
                                                    attachments=attachments)
@@ -2056,10 +2188,20 @@ async def api_post_bg(request: dict):
     return {"ok": True, "ver": _bg_ver()}
 
 
-@app.get("/api/sessions")
-async def api_list_sessions():
-    active = _provider_cfg.get("active") or {}
+_PARTIAL_SCAN_WAIT = 0.35   # 渐进列表首次请求等待首个会话可用的上限(秒)
 
+
+@app.get("/api/sessions")
+def api_list_sessions(partial: bool = False, local_only: bool = False):
+    # 同步 def（不是 async def）: 冷启动首次列表要整库解析 250+ 个 JSONL
+    # （真实库 184MB ≈ 2.7s）。async def 里跑同步 IO 会卡住整个事件循环——
+    # 首屏期间 WS/静态资源/其他接口全排队; 走线程池则只占一个工作线程。
+    #
+    # partial=1: 渐进式首屏——按文件 mtime 倒序触发后台轻量元数据扫描,
+    # 只返回本次已经就绪的会话 + sessions_loading 标记; 前端短间隔轮询
+    # 直到补齐。默认全量模式保持原契约（返回完整列表, 无 loading）。
+    # 远端实例列表不再同步等首次拉取（wait_first=False）, 缓存命中直接
+    # 合并、未命中后台刷新并由 remote_loading 告知前端轮询补齐。
     def _mode_name_for(sid: str, meta: dict) -> str:
         """列表回显的会话权限模式: 存活会话取运行值, 否则取持久值,
         再否则全局默认——前端下拉框据此跟随各会话, 不再停留在上一个会话的值。"""
@@ -2093,15 +2235,8 @@ async def api_list_sessions():
             return (live.model_provider, live.model_id)
         return (meta["provider_id"], meta["model_id"])
 
-    on_disk = set(store.list_sessions())
-    # 已落盘的会话由 store 覆盖，pending 里不再需要；未落盘的保持 pending
-    _pending_sessions.difference_update(on_disk)
-    items = []
-    for sid in on_disk:
-        # 单遍读盘: 命名/消息数/工作目录/持久模式/模型一次取齐, 不再逐
-        # 字段整文件解析（会话库一大, 旧写法每次列表读几十 MB）
-        meta = store.get_session_meta(sid)
-        items.append({
+    def _disk_item(sid: str, meta: dict) -> dict:
+        return {
             "id": sid,
             # 兜底回填: 打断/异常/排队跳过等路径漏掉的命名, 在列表读取时
             # 一次性补齐（截断首条用户消息; 无文本则维持 UNTITLED）
@@ -2121,7 +2256,47 @@ async def api_list_sessions():
             "thinking_level": _session_thinking(sid),
             "model_provider": _session_model(sid, meta)[0],
             "model_id": _session_model(sid, meta)[1],
-        })
+        }
+
+    sessions_loading = False
+    if partial:
+        ordered_all = store.list_sessions_by_mtime()
+        store.start_meta_scan(ordered_all)
+        metas: dict[str, dict] = {}
+        unresolved = list(ordered_all)
+        if unresolved:
+            deadline = time.monotonic() + _PARTIAL_SCAN_WAIT
+            while True:
+                still: list[str] = []
+                for sid in unresolved:
+                    meta = store.peek_session_meta(sid)
+                    if meta is None:
+                        still.append(sid)
+                    else:
+                        metas[sid] = meta
+                unresolved = still
+                if metas or not unresolved:
+                    break
+                if not store.meta_scan_active():
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                tick = store.meta_scan_tick()
+                store.wait_meta_scan_progress(min(remaining, 0.05), tick)
+        on_disk = set(ordered_all)
+        ordered = [sid for sid in ordered_all if sid in metas]
+        sessions_loading = len(metas) < len(ordered_all)
+    else:
+        ordered_all = store.list_sessions()
+        on_disk = set(ordered_all)
+        # 单遍读盘: 命名/消息数/工作目录/持久模式/模型一次取齐, 不再逐
+        # 字段整文件解析（会话库一大, 旧写法每次列表读几十 MB）
+        metas = {sid: store.get_session_meta(sid) for sid in ordered_all}
+        ordered = ordered_all
+    # 已落盘的会话由 store 覆盖，pending 里不再需要；未落盘的保持 pending
+    _pending_sessions.difference_update(on_disk)
+    items = [_disk_item(sid, metas[sid]) for sid in ordered]
     for sid in _pending_sessions:
         meta = store.get_session_meta(sid)   # 未落盘: 全默认值, 仅一次 stat
         items.append({"id": sid, "title": _untitled(), "message_count": 0,
@@ -2135,7 +2310,26 @@ async def api_list_sessions():
     # 按最近活跃排序: mtime=最后一条消息落盘时间为主键(启动恢复/「最新会话」
     # 语义都是最近活跃而非最新创建), id 作同秒创建的兜底; pending(mtime=0)沉底
     items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
-    return {"sessions": items}
+    # 远程实例联邦: 各实例远端会话带命名空间 id(remote:<iid>:<raw>)合并进
+    # 同一响应, 多实例同 raw id 不冲突; 本地条目 id 永不撞命名空间。
+    # 不在此处阻塞等首次远端拉取: 应先让本地首屏出图, 远端由缓存/后台刷新
+    # 与前端轮询补齐（存在 remote_loading 标记）。
+    # 实例之间只取本地数据。互相添加时不能再次聚合对方的会话。
+    remote_loading = False
+    if not local_only:
+        items.extend(remote.remote_sessions(wait_first=False))
+        with suppress(Exception):
+            remote_loading = bool(remote.remote_sessions_loading())
+    # 防抖排序: mtime 主键不变; 同 mtime 时本地条目恒排远端之前(reverse
+    # 降序下 remote 后缀取值更大=沉后), 杜绝两侧并列条目在多次响应间翻转
+    items.sort(key=lambda item: (item["mtime"],
+                                 1 if not item.get("remote") else 0,
+                                 item["id"]), reverse=True)
+    store.flush_meta_cache()   # 下次启动免去 250+ 会话整文件重解析
+    return {"sessions": items,
+            "remote_instances": [] if local_only else remote.remote_instance_summaries(),
+            "sessions_loading": bool(sessions_loading),
+            "remote_loading": bool(remote_loading)}
 
 
 @app.post("/api/sessions")
@@ -2146,6 +2340,38 @@ async def api_create_session(payload: Optional[dict] = Body(None)):
     让列表/历史接口在落盘前就能认出它。可选携带 workdir: 侧栏项目行"新建任务"
     进入时预选的目录，创建即绑定，列表立刻归组（WS 首条消息的绑定仍是兜底）。
     """
+    payload = payload or {}
+    # 远程联邦: 显式 instance_id = 在该远端实例上新建会话。透传远端
+    # POST /api/sessions(本地只做命名空间包装), workdir 合法性由远端校验;
+    # 成功后注入列表缓存, 侧栏立即可见, 不等远端列表 TTL 刷新。
+    instance_id = str(payload.get("instance_id") or "").strip()
+    if instance_id:
+        inst = remote.get_instance(instance_id)
+        if inst is None:
+            raise HTTPException(status_code=404,
+                                detail=remote.RemoteNotFound().detail())
+        raw_wd = str(payload.get("workdir") or "").strip()
+        resp = await remote.proxy_request(
+            inst, "POST", "/api/sessions",
+            json_body={"workdir": raw_wd} if raw_wd else None)
+        if resp.status_code != 200:
+            return resp
+        raw_sid = ""
+        workdir = None
+        try:
+            data = json.loads(resp.body)
+            raw_sid = str(data.get("id") or "").strip()
+            if data.get("workdir"):
+                workdir = str(data["workdir"])
+        except Exception:
+            raw_sid = ""
+        if not raw_sid:
+            raise HTTPException(status_code=502, detail=t(
+                "server_settings.048", {"p0": "invalid session payload"}))
+        remote.note_remote_session_created(inst, raw_sid, workdir)
+        return {"id": remote.make_remote_sid(inst.id, raw_sid),
+                "workdir": workdir, "remote": True,
+                "instance_id": inst.id, "instance_name": inst.name}
     existing = set(store.list_sessions()) | _pending_sessions
     sid = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     while sid in existing:  # 同秒重建撞 id → 追加后缀区分
@@ -2184,6 +2410,12 @@ async def api_create_session(payload: Optional[dict] = Body(None)):
 @app.delete("/api/sessions/{session_id}")
 async def api_delete_session(session_id: str):
     """删除会话: 删磁盘 JSONL + 清内存态。对话进行中的会话拒删。"""
+    # 远程会话: 命名空间 id 确定性路由透传删除(本地 store 无此 id)
+    if session_id not in _sessions and session_id not in _pending_sessions:
+        target = remote.find_remote_session(session_id)
+        if target:
+            inst, raw_sid = target
+            return await remote.proxy_session_request(inst, raw_sid, "DELETE")
     web_session = _sessions.get(session_id)
     if web_session is not None and web_session.busy:
         raise HTTPException(status_code=409, detail=t("server.011"))
@@ -2198,15 +2430,20 @@ async def api_delete_session(session_id: str):
 
 
 @app.post("/api/sessions/batch-delete-archived")
-async def api_batch_delete_archived():
-    """全部删除归档任务: 只删已归档会话, 对话中的跳过并计数。
-
-    危险操作, 前端须先 confirmDialog; 磁盘 JSONL 一并删除, 不可恢复——
-    这正是它只认 archived=True 的原因: 未归档会话永远不会被误伤。
-    """
+async def api_batch_delete_archived(request: Request, payload: Optional[dict] = Body(None)):
+    """仅删除确认时选中的本地归档。兼容旧版不带请求体的全部删除操作。"""
+    confirmed = None
+    if await request.body():
+        # 空数组不删除任何会话。无效的快照不能回退到全部删除。
+        ids = (payload or {}).get("session_ids")
+        if not isinstance(ids, list) or not all(isinstance(sid, str) for sid in ids):
+            raise HTTPException(status_code=422, detail="Expected session_ids: list[str]")
+        confirmed = set(ids)
     deleted: list[str] = []
     skipped_busy = 0
     for sid in store.list_sessions():
+        if confirmed is not None and sid not in confirmed:
+            continue
         if not store.get_session_meta(sid)["archived"]:
             continue
         web_session = _sessions.get(sid)
@@ -2263,6 +2500,16 @@ async def api_batch_archive_sessions(request: dict):
 @app.post("/api/sessions/{session_id}/archive")
 async def api_archive_session(session_id: str, request: dict):
     """归档/恢复: 追加一条 archive 记录（展示取最新）。对话中的会话拒归档。"""
+    target = remote.find_remote_session(session_id)
+    if target:
+        # 远端会话不支持归档(本地不收藏远程归档); 仅保留 archived=false
+        # 的恢复语义, 让此前已被归档的远端会话能正常回主列表。
+        if request.get("archived") is not False:
+            raise HTTPException(status_code=400, detail=t("server.030"))
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/archive",
+            json_body={"archived": False})
     archived = request.get("archived")
     if not isinstance(archived, bool):
         raise HTTPException(status_code=422, detail=t("server.014"))
@@ -2279,6 +2526,12 @@ async def api_archive_session(session_id: str, request: dict):
 @app.post("/api/sessions/{session_id}/pin")
 async def api_pin_session(session_id: str, request: dict):
     """置顶/取消: 追加一条 pin 记录（展示取最新）。置顶不影响对话, busy 不拒。"""
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/pin",
+            json_body={"pinned": request.get("pinned")})
     pinned = request.get("pinned")
     if not isinstance(pinned, bool):
         raise HTTPException(status_code=422, detail=t("server.052"))
@@ -2295,6 +2548,12 @@ async def api_rename_session(session_id: str, request: dict):
     title = str(request.get("title") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail=t("server.017"))
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/rename",
+            json_body={"title": title[:60]})
     title = title[:60]
     if session_id not in set(store.list_sessions()):
         raise HTTPException(status_code=404, detail=t("server.018"))
@@ -2314,6 +2573,12 @@ async def api_set_session_workdir(session_id: str, request: dict):
     会话退为"任务"。解除绑定常由"移除项目"批量调用——不删会话, 磁盘文件不动。
     未落盘的会话（pending）同样允许解绑: 记录落盘, 与首条消息共处一个 JSONL。
     """
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/workdir",
+            json_body={"workdir": request.get("workdir")})
     web_session = _sessions.get(session_id)
     if web_session is not None and web_session.busy:
         raise HTTPException(status_code=409, detail=t("server.019"))
@@ -2357,24 +2622,79 @@ async def api_list_dirs(path: str = ""):
 
 _FILE_PREVIEW_MAX_BYTES = 512 * 1024
 _FILE_SEARCH_SKIP_DIRS = frozenset({
-    ".git", ".venv", "venv", "node_modules", "target", "build",
-    "dist", ".worktrees", "__pycache__", ".mypy_cache", ".pytest_cache",
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "target", "build",
+    "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
+    ".worktrees", ".tox", ".next", ".nuxt",
 })
+# 模糊定位预算: 目录层级、遍历条目数与墙钟。宁可 404 也不让点击卡住事件线程。
+# 目录后缀探测只跳过真·重目录(VCS/依赖/构建缓存); build/dist/target 仍进入,
+# 否则 `build/x.js` 这类缺失前导目录的引用找不到。按文件名全树扫描那一阶段
+# 仍用上面的 _FILE_SEARCH_SKIP_DIRS(避免百万级产物文件拖垮兜底扫描)。
+_FILE_SEARCH_SKIP_HEAVY = frozenset({
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "site-packages",
+    ".next", ".nuxt", ".worktrees", ".tox",
+})
+_FILE_SEARCH_MAX_DEPTH = 10
+_FILE_SEARCH_MAX_DIRS = 100000      # 目录后缀探测: 只扫目录, 不看文件
+_FILE_SEARCH_MAX_ENTRIES = 300000   # 兜底按文件名全树扫描
+_FILE_SEARCH_MAX_SECONDS = 2.5
 
 
-def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]:
-    """解析前端点击的文件路径（支持 file:///、绝对路径、相对路径及工作区内裸文件名查找）。
+def _is_in_tree(target: Path, base: Path) -> bool:
+    """resolve 后必须是 base 的后代（或 base 本身的文件）。"""
+    return target == base or target.is_relative_to(base)
+
+
+def _walk_ci(cur: Path, parts: tuple[str, ...]) -> Optional[Path]:
+    """按小写名逐级进入(已确定起点)子目录, 末级要求是文件; 任一级缺失/失败返回 None。
+
+    用于目录后缀探测: 找到名为 want_dirs[0] 的目录后, 以大小写不敏感方式
+    验证剩余路径是否真实存在(POSIX 上大小写敏感文件系统也同口径)。
+    """
+    import os
+
+    for part in parts:
+        try:
+            with os.scandir(cur) as it:
+                nxt = None
+                for e in it:
+                    if e.name.lower() == part:
+                        nxt = Path(e.path)
+                        break
+        except OSError:
+            return None
+        if nxt is None:
+            return None
+        cur = nxt
+    try:
+        return cur.resolve() if cur.is_file() else None
+    except OSError:
+        return None
+
+
+def _locate_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path, str]:
+    """定位前端点击的文件（支持 file:///、绝对/相对路径、站点根路径与模糊匹配）。
 
     20261210 权限收敛: 只允许读取当前会话 workdir 树内的文件。workdir
     未设置/无效 → 一律 400 拒绝（不再退化到 Path.cwd() 搜全仓库——那会
     让任何会话读到 aulos 安装目录源码）。workdir 树外的绝对路径同样拒绝。
     前端在渲染阶段已做同口径校验（树外的文件名不渲染成链接）, 这里是
-    服务端兜底。"""
+    服务端兜底。
+
+    20261215 修复"点文件却 file not found": 模型常写站点根路径
+    (/static/app.css)、少写一层目录 (src-tauri/main.rs)、或引用隐藏目录
+    (.cargo/config.toml)、构建目录 (dist/latest.json) 下的真实文件。
+    直连路径未命中时按"文件名 + 目录公共前后缀"在树内打分定位, 返回
+    第三个值 "exact"/"name" 供前端提示已按文件名匹配。
+    """
+    import os
+    import time
     from urllib.parse import unquote
 
     p = unquote((raw_path or "").strip())
     if "#" in p:
         p = p.split("#", 1)[0]
+    explicit_file = p.lower().startswith("file://") or p.startswith("~")
     if p.lower().startswith("file:///"):
         p = p[8:]
         # POSIX 路径 file:///etc/hosts 保留前导斜杠; Windows file:///D:/... 去掉前导斜杠
@@ -2382,6 +2702,10 @@ def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]
             p = "/" + p
     elif p.lower().startswith("file://"):
         p = p[7:]
+    if p.startswith("~"):
+        # ~/.aulos/... 这类家目录引用: 展开后走树内校验(通常 403), 不要当成
+        # 相对路径去/workdir下面找 ~ 目录。
+        p = os.path.expanduser(p)
 
     if not p:
         raise HTTPException(status_code=400, detail="empty file path")
@@ -2391,52 +2715,140 @@ def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]
 
     base = Path(workdir).resolve()
     cand = Path(p)
+    # Windows 上 /static/app.css 不是绝对路径(is_absolute=False); POSIX 上是。
+    # 站点路径优先匹配工作目录下的同路径文件。显式文件 URI、家目录引用
+    # 只按文件路径解释。树外的绝对路径不能继续按文件名模糊匹配。
+    root_relative = p.startswith("/") and not explicit_file
+    tries: list[Path] = []
+    if root_relative:
+        tries.append((base / p.lstrip("/\\")).resolve())
     if cand.is_absolute():
-        target = cand.resolve()
-    else:
-        target = (base / cand).resolve()
-    # 树内校验: resolve 后必须是 base 的后代（或 base 本身的文件）。
-    # is_relative_to 需 Python 3.9+; 项目基线 3.11, 直接用。
-    if not (target == base or target.is_relative_to(base)):
-        raise HTTPException(status_code=403, detail="file outside session workdir")
-    if target.is_file():
-        return target, base
+        tries.append(cand.resolve())
+    elif not root_relative:
+        tries.append((base / cand).resolve())
 
-    # 树内但不存在 → 裸文件名（如 app.css）或短后缀路径做有界浅搜（最多 4 层）
-    want_name = cand.name.lower()
-    want_parts = [x.lower() for x in cand.parts]
-    matches: list[Path] = []
-    stack: list[tuple[Path, int]] = [(base, 0)]
-    while stack:
-        cur, depth = stack.pop()
+    for target in tries:
+        if not _is_in_tree(target, base):
+            raise HTTPException(status_code=403, detail="file outside session workdir")
+        if target.is_file():
+            return target, base, "exact"
+
+    # 树内但原路径不存在 → 模糊定位
+    import time
+
+    want = cand.name.lower()
+    if not want or want in (".", "..") or any(ch in want for ch in "*?<>"):
+        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    want_dirs = tuple(x.lower() for x in cand.parts[:-1]
+                      if x not in ("", "/", "\\"))
+    deadline = time.monotonic() + _FILE_SEARCH_MAX_SECONDS
+
+    # 2) 目录后缀探测: 模型常省略前导目录(A/SRC/D/W.txt 写成 SRC/D/W.txt)。
+    #    只扫目录(比扫文件快一个量级、不受文件数预算影响): 找名为 want_dirs[0]
+    #    的目录, 再验证其下"剩余目录/文件名"是否存在。数万文件的仓库也能秒中。
+    if want_dirs:
+        first = want_dirs[0]
+        rest = want_dirs[1:] + (want,)
+        suffix_hits: list[tuple[int, str, Path]] = []
+        dstack: list[tuple[Path, int]] = [(base, 0)]
+        dirs_seen = 0
+        while dstack and dirs_seen < _FILE_SEARCH_MAX_DIRS:
+            if time.monotonic() > deadline:
+                break
+            cur, depth = dstack.pop()
+            dirs_seen += 1
+            try:
+                with os.scandir(cur) as it:
+                    for e in it:
+                        try:
+                            if not e.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        name = e.name.lower()
+                        nxt_depth = depth + 1
+                        sub = Path(e.path)
+                        if name == first:
+                            hit = _walk_ci(sub, rest)
+                            if hit is not None and _is_in_tree(hit, base):
+                                suffix_hits.append((nxt_depth, str(hit).lower(), hit))
+                        if (nxt_depth < _FILE_SEARCH_MAX_DEPTH
+                                and name not in _FILE_SEARCH_SKIP_HEAVY):
+                            dstack.append((sub, nxt_depth))
+            except OSError:
+                continue
+        if suffix_hits:
+            suffix_hits.sort(key=lambda m: (m[0], m[1]))
+            return suffix_hits[0][2], base, "name"
+
+    # 3) 兜底: 全树按文件名扫描, 目录按公共前缀/后缀打分(少写中间层/裸文件名)
+    found: list[tuple[int, int, int, str, Path]] = []
+    stack: list[tuple[Path, tuple[str, ...]]] = [(base, ())]
+    visited = 0
+    dirs_exact = False
+    while stack and visited < _FILE_SEARCH_MAX_ENTRIES:
+        if time.monotonic() > deadline:
+            break
+        cur, rel = stack.pop()
         try:
-            entries = list(cur.iterdir())
+            entries = list(os.scandir(cur))
         except OSError:
             continue
         for entry in entries:
-            name_low = entry.name.lower()
-            if entry.is_dir():
-                if depth < 4 and name_low not in _FILE_SEARCH_SKIP_DIRS and not name_low.startswith("."):
-                    stack.append((entry, depth + 1))
-            elif entry.is_file() and name_low == want_name:
-                if len(want_parts) == 1:
-                    matches.append(entry)
-                else:
-                    tail = [x.lower() for x in entry.parts[-len(want_parts):]]
-                    if tail == want_parts:
-                        matches.append(entry)
-        if len(matches) >= 8:
+            visited += 1
+            name = entry.name.lower()
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if (len(rel) < _FILE_SEARCH_MAX_DEPTH
+                        and name not in _FILE_SEARCH_SKIP_DIRS):
+                    stack.append((Path(entry.path), rel + (name,)))
+                continue
+            if name != want or not entry.is_file():
+                continue
+            prefix = 0
+            for a, b in zip(want_dirs, rel):
+                if a != b:
+                    break
+                prefix += 1
+            suffix = 0
+            for a, b in zip(reversed(want_dirs), reversed(rel)):
+                if a != b:
+                    break
+                suffix += 1
+            if len(found) < 500:
+                found.append((prefix, suffix, len(rel), entry.path.lower(),
+                              Path(entry.path)))
+            if want_dirs and prefix == len(want_dirs):
+                dirs_exact = True
+        if dirs_exact:
             break
-    if matches:
-        matches.sort(key=lambda m: (len(m.parts), str(m).lower()))
-        return matches[0].resolve(), base
 
-    raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    if not found:
+        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    found.sort(key=lambda m: (-m[0], -m[1], m[2], m[3]))
+    best_prefix, best_suffix = found[0][0], found[0][1]
+    if want_dirs and best_prefix == 0 and best_suffix == 0:
+        # 有多个同名文件、且与原路径毫无目录关联: 不猜, 保持 404。
+        if len(found) > 1:
+            raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    target = found[0][4].resolve()
+    if not _is_in_tree(target, base) or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"file not found: {p}")
+    return target, base, "name"
+
+
+def _resolve_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path]:
+    """兼容入口: 只返回 (target, base); 需要匹配方式时用 _locate_preview_file。"""
+    target, base, _ = _locate_preview_file(raw_path, workdir)
+    return target, base
 
 
 def _read_preview_file(path: str = "", workdir: str = "") -> dict:
     """同步读取并校验预览文件内容（供 /api/file 线程池执行及单测直调）。"""
-    target, base = _resolve_preview_file(path, workdir)
+    target, base, matched_by = _locate_preview_file(path, workdir)
     try:
         size = target.stat().st_size
         with target.open("rb") as f:
@@ -2463,6 +2875,7 @@ def _read_preview_file(path: str = "", workdir: str = "") -> dict:
         "total_lines": text.count("\n") + (1 if text else 0),
         "truncated": truncated,
         "content": text,
+        "matched_by": matched_by,
     }
 
 
@@ -2474,16 +2887,35 @@ async def api_read_file(path: str = "", workdir: str = ""):
 
 
 @app.get("/api/sessions/search")
-async def api_search_sessions(q: str = ""):
-    """会话全文搜索: 扫消息正文, 返回 {会话id: [摘录...]}。
-    空查询返回空对象, 前端回落标题过滤。文件 IO 阻塞, 丢线程池跑
-    不卡事件循环（量级: 几十 MB 全扫百来毫秒, 有 mtime 缓存兜底）。"""
+async def api_search_sessions(q: str = "", local_only: bool = False):
+    """会话全文搜索: FTS5 倒排索引（毫秒级 + 相关性排序）, 返回
+    {会话id: [摘录...]}——契约与旧线性扫描完全一致, 前端零改动。
+    索引未就绪时回落 store.search_sessions 旧行为（首次使用踢后台
+    建索引, 建完自动切 FTS）。文件 IO 阻塞, 丢线程池跑不卡事件循环。"""
     import anyio
-    return await anyio.to_thread.run_sync(store.search_sessions, q)
+
+    from aulos.search_index import search_sessions_fts
+    local_hits = await anyio.to_thread.run_sync(search_sessions_fts, store, q)
+    # 远程联邦: 远端索引在其本机, 本地查不到——把 q 透传所有实例, 复用
+    # 共享连接池(不再每次新建 ClientSession), 结果 key 带命名空间前缀合并
+    if not local_only and q.strip():
+        try:
+            remote_hits = await remote.search_remote_sessions(q)
+            for k, v in remote_hits.items():
+                local_hits.setdefault(k, v)
+        except Exception as e:
+            log.debug("remote search skipped: %s", e)
+    return local_hits
 
 
 @app.get("/api/sessions/{session_id}/messages")
 async def api_get_messages(session_id: str):
+    # 远程会话: 历史透传(两侧返回结构同构, 前端无感)
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "GET", "/messages")
     if session_id not in set(store.list_sessions()):
         # 新建后尚未落盘的会话: 返回空历史而不是 404——否则前端"新建会话"
         # 会走加载失败分支，渲染成空白
@@ -2496,7 +2928,10 @@ async def api_get_messages(session_id: str):
             "workdir": store.get_workdir(session_id),
             # 子代理流持久化: 回放时前端按真实流重建面板（替代 /api/agents
             # 摘要回填）。旧会话无流记录 → 空 dict, 前端跳过回放。
-            "subagent_streams": store.get_subagent_streams(session_id)}
+            # merge_stream_snapshots: 运行中 agent 的未冲刷缓冲尾部并入,
+            # 刷新/重开页面追平到当前时刻, ok=None 让前端保持运行态。
+            "subagent_streams": merge_stream_snapshots(
+                store.get_subagent_streams(session_id), session_id)}
 
 
 def _prune_subagent_streams_once() -> int:
@@ -2536,21 +2971,73 @@ async def _daily_stream_prune_loop() -> None:
 
 
 def _startup_stream_prune() -> None:
-    """启动即清一轮(同步, 量小: 只对有流记录的会话重写), 并拉起每日循环。"""
-    import asyncio
+    """启动清一轮(由后台维护线程调用; 只对有流记录的会话重写)。"""
     try:
         _prune_subagent_streams_once()
     except Exception:
         pass
+
+
+_STARTUP_SCAN_WAIT_TIMEOUT = 15.0   # 等待首轮元数据扫描完成的兜底上限(秒)
+
+
+def _run_startup_maintenance_jobs() -> None:
+    """孤儿对账 + 模型回填 + 子代理流裁剪: 三项都是幂等、可并发的维护。
+
+    以前挂在 startup 事件里同步跑: 每个会话要整文件读 JSONL, 250 个会话
+    (约 184MB) 实测 2~3s, uvicorn 的 "Application startup complete" 一直
+    等着, 首屏白白延后。20261215 起交给后台线程, 但此前固定 sleep(2.5)
+    是盲等: 慢机首屏扫描还没完就开始回填/裁剪抢磁盘, 快机又白等。
+    20261220 改为等待首轮轻量元数据扫描的完成信号（无会话/已完成立即
+    继续, 超时兜底继续）, 之后 backfill/prune 复用元数据缓存不再重解析。
+    写路径已有 _append_lock 与 os.replace 原子替换, 与读请求并发安全。"""
     try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(_daily_stream_prune_loop())
-    except Exception:
-        pass
+        if not store.initial_meta_scan_done.is_set():
+            ordered = store.list_sessions_by_mtime()
+            if ordered:
+                store.start_meta_scan(ordered)
+                if not store.initial_meta_scan_done.wait(
+                        _STARTUP_SCAN_WAIT_TIMEOUT):
+                    print("[aulos] 会话元数据首轮扫描超时, 启动维护先继续",
+                          flush=True)
+    except Exception as exc:
+        print(f"[aulos] 启动维护等待首轮扫描跳过: {exc}", flush=True)
+    for job in (_reconcile_orphan_agents, _startup_backfill_models,
+                _startup_stream_prune):
+        try:
+            job()
+        except Exception as exc:   # 维护失败不挡运行
+            print(f"[aulos] 启动维护 {job.__name__} 跳过: {exc}", flush=True)
 
 
-app.router.add_event_handler("startup", _startup_stream_prune)
+def _startup_maintenance() -> None:
+    import threading
+    threading.Thread(target=_run_startup_maintenance_jobs,
+                     name="aulos-startup-maintenance", daemon=True).start()
+
+
+async def _start_daily_stream_prune() -> None:
+    """每日裁剪循环留在事件循环线程: 后台线程里 get_event_loop 拿不到 loop。"""
+    import asyncio
+    asyncio.create_task(_daily_stream_prune_loop())
+
+
+async def _register_main_loop() -> None:
+    """联邦后台刷新/健康轮询需要主 loop 引用并启动周期探测。"""
+    remote.set_main_loop(asyncio.get_running_loop())
+    remote.start_health_monitor()
+
+
+async def _close_remote_session() -> None:
+    """进程退出时停止健康轮询并释放联邦共享连接池。"""
+    await remote.stop_health_monitor()
+    await remote.aclose_shared_session()
+
+
+app.router.add_event_handler("startup", _startup_maintenance)
+app.router.add_event_handler("startup", _start_daily_stream_prune)
+app.router.add_event_handler("startup", _register_main_loop)
+app.router.add_event_handler("shutdown", _close_remote_session)
 
 
 @app.get("/api/plans")
@@ -2581,10 +3068,40 @@ async def api_get_plan(plan_id: str):
 
 
 # ============================================================================
-# REST: 设置（思考等级 + 权限模式 + 激活模型）
+# REST: 子代理（Rune 运行中视角的 HTTP 面）
 # ============================================================================
 
+@app.post("/api/sessions/{session_id}/agents/{agent_id}/cancel")
+async def api_cancel_subagent(session_id: str, agent_id: str):
+    """前端 #sa-live 停止按钮: 取消单个运行中子代理。
+
+    编排器置位 cancel_event（worker 在下一个历史一致点被打断, 已产出的
+    部分证据保留）+ running manifest 立即落盘 failed + subagent_done
+    经该会话 sink 广播翻卡片。幂等: 终态 agent 取消是 no-op。
+
+    远程联邦会话（sid = remote:{inst}:{raw_sid}）: worker 跑在远端实例
+    的编排器里, 本地 manifest 根本不存在——不透传的话 get_status 直接
+    404, 用户点 ✕ 永远"取消不生效"（真实事故 20261219: remote 会话的
+    连续四发 cancel 全 404）。转发到远端的同路径, raw_sid 还原后拼接。"""
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        from urllib.parse import quote as _q
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST",
+            f"/agents/{_q(agent_id, safe='')}/cancel")
+    sink = _subagent_event_sink(session_id)
+    from aulos.agent_tools import get_orchestrator
+    try:
+        outcome = get_orchestrator().cancel_agent(agent_id, sink=sink)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="agent not found")
+    return outcome
+
+
 # ============================================================================
+# REST: 设置（思考等级 + 权限模式 + 激活模型）
+# ============================================================================# ============================================================================
 # 功能域路由: 摸鱼电台(网易云+B站)与桌宠, 拆分至独立模块（挂同一 app）。
 # import 即注册; 兼容别名供既有测试/调用点使用。
 # ============================================================================
@@ -2596,6 +3113,8 @@ from aulos.web.server_music import (  # noqa: E402  _music_call/_library_call �
 import aulos.web.server_bilibili  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_stats  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_settings  # noqa: E402,F401  import 即挂路由
+import aulos.web.server_browser  # noqa: E402,F401  import 即挂路由
+import aulos.web.server_search  # noqa: E402,F401  import 即挂路由
 import aulos.web.server_policy  # noqa: E402,F401  import 即挂路由
 
 # --- re-export 拆分域的全部共享名: 既有 `from server import X` 调用点
@@ -2611,6 +3130,10 @@ from aulos.web.server_settings import (  # noqa: E402,F401  re-export
     api_get_providers, api_get_utility_provider, api_save_utility_provider,
     api_get_worker_provider, api_save_worker_provider,
     api_save_providers, api_open_config,
+)
+from aulos.web.server_browser import (  # noqa: E402,F401  re-export
+    api_browser_status, api_browser_install, api_browser_install_chromium,
+    api_browser_uninstall,
 )
 from aulos.web.server_policy import (  # noqa: E402,F401  re-export
     _apply_allowlist_to_runtimes, _workspace_roots_for,
@@ -2649,6 +3172,14 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
     if API_TOKEN and provided != API_TOKEN:
         await websocket.close(code=1008)
         return
+    # 远程联邦: 远端会话的 WS 在门禁后短路——本地 accept 后双向中继到
+    # 远端 /ws/{raw_sid}(帧 session_id 命名空间重写, busy/权限/模型切换全兼容),
+    # 不创建本地 web_session、不进本地 dispatch。
+    # 远端实例可能刚被移除。仍交给中继关闭失效连接，绝不能落回本地执行。
+    if remote.parse_remote_sid(session_id):
+        await websocket.accept()
+        await remote.relay_ws(websocket, session_id)
+        return
     await websocket.accept()
     web_session = get_or_create_web_session(session_id)
     loop = asyncio.get_running_loop()
@@ -2675,6 +3206,28 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
     # 的悬空工具卡永远保留"运行中"（历史回放的收口被 !busy 跳过）。快照只进
     # 本连接的队列（非广播）: false 而本地忙碌 → 按轮次终点收口; true → 跟上。
     out_queue.put_nowait({"type": "busy_sync", "busy": web_session.busy})
+    # 子代理运行中快照紧随其后（Rune 视角的断线追平）: /messages 只回
+    # 磁盘已冲刷的流 + 刷新时刻的缓冲快照, 纯 WS 重连（不刷新页面）走
+    # 这里——当前仍在跑的子代理逐个补发 {agent_id, events}(磁盘流 +
+    # 缓冲快照合并后的全量事件)。前端按卡上已渲染的事件数去重续播;
+    # 卡片不存在时前端先按 agent_id 建卡再续播。已终态的 agent 不补发:
+    # done 早晚随回放/已完成卡片就位, 补发反而把终态卡翻回运行态。
+    # has_card 判断刻意不放后端——DOM 状态只有前端知道。
+    try:
+        _sync_streams = merge_stream_snapshots(
+            store.get_subagent_streams(session_id), session_id)
+        _sync_payloads = []
+        for _aid, _agg in _sync_streams.items():
+            if _agg.get("ok") is not None:
+                continue                      # 已终态: 不补发
+            _sync_payloads.append({
+                "type": "subagent_sync", "agent_id": _aid,
+                "events": _agg.get("events") or []})
+        if _sync_payloads:
+            out_queue.put_nowait({"type": "subagent_sync_batch",
+                                  "agents": _sync_payloads})
+    except Exception:
+        pass                                  # 快照失败不阻塞建连
     # LLM 层全局快照紧随 busy_sync: 指示器要在建连瞬间就是真实值,
     # 不等下一次状态变化才有。
     out_queue.put_nowait({"type": "llm_status", "ok": _llm_status["ok"],
@@ -2890,6 +3443,14 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
             await sender_task
 
 
+def _resolve_host(args: list) -> str:
+    """监听地址: 缺省 127.0.0.1 不变(本地壳直连)。远程联邦场景由远端
+    部署方显式放开(--host 0.0.0.0 或 AULOS_HOST), CLI 优先于环境变量。"""
+    if "--host" in args:
+        return args[args.index("--host") + 1]
+    return os.getenv("AULOS_HOST") or "127.0.0.1"
+
+
 def main() -> int:
     """启动入口: 参数解析 / 父进程看门狗 / 端口避让 / uvicorn 服务循环。
 
@@ -2914,6 +3475,7 @@ def main() -> int:
     args = sys.argv[1:]
     port = int(args[args.index("--port") + 1]) if "--port" in args \
         else int(os.getenv("AULOS_PORT") or 8000)
+    host = _resolve_host(args)
     # 端口文件: 壳由此得知避让后的实际端口。发布壳与开发态各用各的文件
     # （发布壳以 --port/--port-file 显式传入, 两种形态可同时存活互不抢占）
     port_file = USER_DIR / "port"
@@ -2941,9 +3503,27 @@ def main() -> int:
         threading.Thread(target=_watch_parent, args=(ppid,), daemon=True).start()
 
     def _port_free(p: int) -> bool:
-        # connect_ex 探测: 已有进程监听时返回 0
+        # 非阻塞 connect + 150ms 封顶探测。阻塞 connect_ex 在部分 Windows
+        # 防火墙/杀软环境下对"无人监听的本地端口"要等 2s 才返回（实测
+        # 2.04s, 占启动时间一半）。本地监听者一定能在 150ms 内完成握手:
+        # 可写即已连接(占用), 超时或立即失败(拒绝/不可达)都视为空闲。
+        # 与随后的 uvicorn 绑定之间仍有极小竞态窗口——原实现相同。
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            return s.connect_ex(("127.0.0.1", p)) != 0
+            s.setblocking(False)
+            err = s.connect_ex(("127.0.0.1", p))
+            if err == 0:
+                return False
+            if err not in (errno.EWOULDBLOCK, errno.EINPROGRESS,
+                           getattr(errno, "WSAEWOULDBLOCK", 10035),
+                           getattr(errno, "WSAEINPROGRESS", 10036)):
+                return True
+            try:
+                _, writable, _ = select.select([], [s], [], 0.15)
+            except OSError:
+                return True
+            if not writable:
+                return True
+            return s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0
 
     # 端口被占则向后避让（基准+10 起的 10 个）: 开发态 8000 → 8010–8019
     # （与既有行为一致）, 发布版 18080 → 18090–18099。实际端口写 port 文件,
@@ -2957,8 +3537,17 @@ def main() -> int:
     port_file.parent.mkdir(parents=True, exist_ok=True)
     port_file.write_text(str(chosen), encoding="utf-8")
     (USER_DIR / "startup-error.log").unlink(missing_ok=True)   # 启动成功: 旧原因作废
-    print(f"✓ aulos 服务: http://127.0.0.1:{chosen}")
-    uvicorn.run(app, host="127.0.0.1", port=chosen)
+    print(f"✓ aulos 服务: http://{host}:{chosen}")
+    if host not in ("127.0.0.1", "localhost"):
+        print("⚠ 非回环监听: token 门禁是唯一防线, 建议置于反代/TLS 之后,"
+              "勿裸暴露公网")
+    # MCP 连接与 uvicorn 启动并行: 首屏不再等外部服务器握手。测试/CLI
+    # 不经过 main(), _mcp_ready 保持预置就绪。
+    if runtime_config.mcp_servers():
+        _mcp_ready.clear()
+        threading.Thread(target=_warm_mcp_tools, name="aulos-mcp-warm",
+                         daemon=True).start()
+    uvicorn.run(app, host=host, port=chosen)
     return 0
 
 

@@ -85,12 +85,12 @@ def fake_orchestrator(monkeypatch):
 # 1. spec ↔ registry ↔ 白名单 一致性
 # ------------------------------------------------------------
 
-def test_tools_include_agent_quintet():
+def test_tools_include_agent_set():
     from aulos.skills import sync_skill_tools
     sync_skill_tools(TOOLS, [])   # 归零技能 spec: server 导入时可能已同步真实技能
     names = [s["name"] for s in TOOLS]
-    assert names[-5:] == ["agent_tool", "agent_status", "agent_wait",
-                          "agent_reap", "agent_list"]
+    assert names[-6:] == ["agent_tool", "agent_status", "agent_wait",
+                          "agent_cancel", "agent_reap", "agent_list"]
 
 
 def test_agent_tool_specs_match_registry_handlers():
@@ -103,7 +103,7 @@ def test_agent_tools_absent_from_worker_whitelists():
     """递归防护: 任何角色的白名单都不含 agent 工具（名字层面）。"""
     for role, tools in TOOL_WHITELIST.items():
         for t in ("agent_tool", "agent_status", "agent_wait",
-                  "agent_reap", "agent_list"):
+                  "agent_cancel", "agent_reap", "agent_list"):
             assert t not in tools, f"{role}/{t}"
 
 
@@ -629,7 +629,7 @@ def test_wait_tool_spec_in_specs_and_registry():
     from aulos.main import build_registry
     names = [s["name"] for s in AGENT_TOOL_SPECS]
     assert names == ["agent_tool", "agent_status", "agent_wait",
-                     "agent_reap", "agent_list"]
+                     "agent_cancel", "agent_reap", "agent_list"]
     registry = build_registry()
     assert "agent_wait" in registry._handlers
 
@@ -715,3 +715,97 @@ def test_spawn_text_now_recommends_wait_not_poll():
     out = spawn_agent_tool({"description": "d", "prompt": "p"})
     assert "agent_wait" in out
     assert "Poll agent_status" not in out
+
+
+# ------------------------------------------------------------
+# agent_status 的 stream_tail — 对话通道"随时看输出"
+# ------------------------------------------------------------
+
+def test_status_running_appends_stream_tail(monkeypatch):
+    """运行中 + 桥已注入: manifest 之后附最近活动尾部; 桥返回文本
+    原样进入渲染。Leader 不开面板即可看子代理在跑什么。"""
+    out = spawn_agent_tool({"description": "d", "prompt": "p"})
+    agent_id = out.split("agent_id: ")[1].split("\n")[0]
+    calls = []
+
+    def fake_bridge(session_id, aid, max_chars):
+        calls.append((session_id, aid, max_chars))
+        return "→ grep pattern (started)\n✓ grep -> 2 files"
+
+    monkeypatch.setattr(agent_tools, "_stream_tail_bridge", fake_bridge)
+    monkeypatch.setattr(agent_tools, "current_session_id", lambda: "s-x")
+    body = agent_status_tool({"agent_id": agent_id})
+    assert calls == [("s-x", agent_id, agent_tools._STREAM_TAIL_MAX_CHARS)]
+    assert "--- recent activity (stream tail) ---" in body
+    assert "→ grep pattern (started)" in body
+
+
+def test_status_running_without_bridge_has_no_tail(monkeypatch):
+    """无桥(CLI 默认): 运行中状态不带尾部段, 行为与之前一致。"""
+    out = spawn_agent_tool({"description": "d", "prompt": "p"})
+    agent_id = out.split("agent_id: ")[1].split("\n")[0]
+    monkeypatch.setattr(agent_tools, "_stream_tail_bridge", None)
+    body = agent_status_tool({"agent_id": agent_id})
+    assert "stream tail" not in body
+    assert '"status": "running"' in body
+
+
+def test_status_completed_has_no_stream_tail(monkeypatch):
+    """终态结果已在 manifest.result 里, 不再附尾部。"""
+    agent_id = _spawn_and_complete()
+    monkeypatch.setattr(agent_tools, "_stream_tail_bridge",
+                        lambda *a: "should not appear")
+    body = agent_status_tool({"agent_id": agent_id})
+    assert "stream tail" not in body
+
+
+def test_stream_tail_bridge_error_is_swallowed(monkeypatch):
+    """桥抛异常不炸 agent_status——尾部是增强信息, 拿不到就省略。"""
+    out = spawn_agent_tool({"description": "d", "prompt": "p"})
+    agent_id = out.split("agent_id: ")[1].split("\n")[0]
+
+    def boom(*a):
+        raise RuntimeError("store gone")
+
+    monkeypatch.setattr(agent_tools, "_stream_tail_bridge", boom)
+    body = agent_status_tool({"agent_id": agent_id})
+    assert '"status": "running"' in body
+    assert "stream tail" not in body
+
+
+# ------------------------------------------------------------
+# agent_cancel 工具 — 会话隔离 / 终态 no-op / 回执
+# ------------------------------------------------------------
+
+def test_cancel_tool_cancels_running_session_agent(monkeypatch):
+    from aulos.agent_tools import agent_cancel_tool
+    out = spawn_agent_tool({"description": "d", "prompt": "p"})
+    agent_id = out.split("agent_id: ")[1].split("\n")[0]
+    body = agent_cancel_tool({"agent_id": agent_id})
+    assert f"Agent {agent_id} cancelled." in body
+    m = get_orchestrator().get_status(agent_id)
+    assert m.status == "failed"
+    assert "已取消" in (m.error or "")
+
+
+def test_cancel_tool_refuses_foreign_agent(monkeypatch):
+    """会话隔离: 不在本会话绑定表的 agent_id 拒绝取消（跨会话误取消
+    会让别的 Leader 莫名丢 worker）。"""
+    from aulos.agent_tools import agent_cancel_tool
+    body = agent_cancel_tool({"agent_id": "deadbeef123"})
+    assert "cancel refused" in body
+
+
+def test_cancel_tool_noop_on_finished(monkeypatch):
+    from aulos.agent_tools import agent_cancel_tool
+    agent_id = _spawn_and_complete()
+    body = agent_cancel_tool({"agent_id": agent_id})
+    assert "already finished" in body
+    assert get_orchestrator().get_status(agent_id).status == "completed"
+
+
+def test_cancel_tool_missing_agent(monkeypatch):
+    from aulos.agent_tools import agent_cancel_tool
+    spawn_agent_tool({"description": "d", "prompt": "p"})  # 建立 current_session 绑定
+    body = agent_cancel_tool({"agent_id": "ffffffffffff"})
+    assert "ERROR" in body

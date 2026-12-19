@@ -139,6 +139,28 @@ agent_wait_spec = {
     },
 }
 
+agent_cancel_spec = {
+    "name": "agent_cancel",
+    "description": (
+        "Cancel a running subagent (single-agent stop). The worker is "
+        "interrupted at its next safe checkpoint; partial evidence it "
+        "already produced (files written, command outputs) is still "
+        "delivered to you. Use when a spawned worker is stuck, no longer "
+        "needed, or the user asks to stop one specific subagent. "
+        "Cancelling an already-finished agent is a no-op."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "agent_id": {
+                "type": "string",
+                "description": "Id of the subagent to cancel (from agent_tool / agent_list).",
+            },
+        },
+        "required": ["agent_id"],
+    },
+}
+
 agent_reap_spec = {
     "name": "agent_reap",
     "description": (
@@ -319,6 +341,39 @@ def _current_session_stop_check() -> Optional[Callable[[], bool]]:
         return None
 
 
+# --- 子代理流尾部桥（agent_status 的"随时看输出"）---
+
+# 子代理流尾部桥（agent_status 的"随时看输出"）: 桥定义见下方。
+_STREAM_TAIL_MAX_CHARS = 1500
+
+# stream_tail_bridge(session_id, agent_id, max_chars) -> str 或 None。由宿主
+# （Web 端 server）注入, 从该会话的流记录（磁盘 + persister 缓冲）取指定
+# 子代理最近的事件尾部; CLI 不设置 → 恒 None → agent_status 不带尾部。
+_stream_tail_bridge: Optional[Callable] = None
+
+
+def set_stream_tail_bridge(bridge: Optional[Callable]) -> None:
+    """宿主注入流尾部桥。实现方负责容错（查无流/会话返回空串或 None）。"""
+    global _stream_tail_bridge
+    _stream_tail_bridge = bridge
+
+
+def _stream_tail(session_id: str, agent_id: str, max_chars: int) -> str:
+    if _stream_tail_bridge is None:
+        return ""
+    try:
+        return str(_stream_tail_bridge(session_id, agent_id, max_chars) or "")
+    except Exception:
+        return ""
+
+
+def _render_stream_tail(tail: str) -> str:
+    """把尾部事件渲染成 Leader 可读的紧凑文本（空事件列表 → 空串）。"""
+    if not tail:
+        return ""
+    return "\n\n--- recent activity (stream tail) ---\n" + tail
+
+
 def spawn_agent_tool(params: dict, workdir: Optional[str] = None) -> str:
     orch = get_orchestrator()
     # workdir 由调用点按次传入: CLI = None（进程 cwd）; Web = 当前会话的项目
@@ -372,6 +427,11 @@ def agent_status_tool(params: dict, workdir: Optional[str] = None) -> str:
     body = _fmt_manifest(manifest)
     if manifest.status == "running":
         body += "\n(Still running — prefer agent_wait to block until it finishes.)"
+        # 运行中附最近活动尾部: 不必开面板/等终态, 对话通道直接看它在跑
+        # 什么。查无流（旧会话/CLI）为空串, 不附加。
+        tail = _stream_tail(current_session_id() or DEFAULT_SESSION,
+                            agent_id, _STREAM_TAIL_MAX_CHARS)
+        body += _render_stream_tail(tail)
     return body
 
 
@@ -450,15 +510,47 @@ def agent_list_tool(params: dict, workdir: Optional[str] = None) -> str:
     return "\n".join(lines)
 
 
+def agent_cancel_tool(params: dict, workdir: Optional[str] = None) -> str:
+    """取消单个子代理（agent_cancel）。
+
+    编排器置位 cancel_event → worker 在下一个历史一致点被打断, 终态落
+    failed("已取消"); running manifest 同步翻盘（不等 worker 撞检查点,
+    长工具调用里 worker 可能几十秒不回主循环）。会话隔离与 reap 同口径:
+    只允许取消本会话派出的 worker——跨会话误取消会让 B 会话的 Leader
+    莫名丢掉自己的 worker。终态 agent 取消是 no-op（回执说明, 不报错）。"""
+    orch = get_orchestrator()
+    agent_id = str(params.get("agent_id") or "").strip()
+    if not agent_id:
+        return "ERROR: agent_id is required"
+    # 会话隔离: 绑定表查不到（别的会话派的/重启前的孤儿）→ 拒绝。
+    sid = current_session_id() or DEFAULT_SESSION
+    if agent_id not in _session_bindings.get(sid, set()):
+        return (f"ERROR: agent {agent_id} does not belong to this session "
+                f"(cancel refused)")
+    try:
+        outcome = orch.cancel_agent(
+            agent_id, sink=_current_event_sink())
+    except FileNotFoundError as e:
+        return f"ERROR: {e}"
+    if outcome.get("already_finished"):
+        return (f"Agent {agent_id} already finished "
+                f"({outcome['status']}) — nothing to cancel.")
+    return (f"Agent {agent_id} cancelled.\n"
+            f"status: failed (已取消)\n"
+            f"Partial evidence produced so far stays available via "
+            f"agent_reap if the worker managed to write anything.")
+
+
 AGENT_TOOL_SPECS = [spawn_agent_spec, agent_status_spec, agent_wait_spec,
-                    agent_reap_spec, agent_list_spec]
+                    agent_cancel_spec, agent_reap_spec, agent_list_spec]
 
 
 def register_agent_tools(registry):
-    """把五个 agent 工具注册进 ToolRegistry（供 main.build_registry 调用）。"""
+    """把六个 agent 工具注册进 ToolRegistry（供 main.build_registry 调用）。"""
     return (registry
             .register(name="agent_tool", handler=spawn_agent_tool)
             .register(name="agent_status", handler=agent_status_tool)
             .register(name="agent_wait", handler=agent_wait_tool)
+            .register(name="agent_cancel", handler=agent_cancel_tool)
             .register(name="agent_reap", handler=reap_ready_tool)
             .register(name="agent_list", handler=agent_list_tool))

@@ -570,3 +570,112 @@ def test_worker_runtime_wires_cancel_check(tmp_path):
     job.cancel_check = lambda: False
     rt = build_subagent_runtime(job)
     assert rt._cancel_check is not None and rt._cancel_check() is False
+
+
+# ------------------------------------------------------------
+# agent_cancel — 单代理取消（已知限制修复 #2）
+# ------------------------------------------------------------
+
+def test_cancel_agent_sets_event_and_fails_manifest(tmp_path):
+    """cancel_agent: 置位 cancel_event + running manifest 立即翻 failed +
+    发 subagent_done 信封。worker 侧的 runtime 轮询同一个 Event。"""
+    orch, _rec = make_orchestrator(tmp_path)
+    events = []
+    manifest = orch.spawn_agent(
+        description="d", prompt="p", subagent_type="explore",
+        event_sink=lambda e: events.append(e))
+    aid = manifest.agent_id
+
+    # spawn 同步登记了取消 Event（worker runtime 轮询的就是它）
+    ev = orch._cancel_events[aid]
+    assert not ev.is_set()
+
+    out = orch.cancel_agent(aid, sink=lambda e: events.append(e))
+    assert out["status"] == "failed"
+    assert ev.is_set()                        # worker 的 cancel_check 会返回 True
+    m = orch.get_status(aid)
+    assert m.status == "failed"
+    assert "已取消" in (m.error or "")
+    done = [e for e in events if e.get("type") == "subagent_done"]
+    assert done and done[-1]["agent_id"] == aid
+    assert done[-1]["status"] == "failed"
+    # 等待者被唤醒
+    assert orch._event_for(aid).is_set()
+
+
+def test_cancel_agent_is_noop_on_terminal(tmp_path):
+    """终态 agent 取消: 不翻转 manifest、返回 already_finished,
+    但**补发终态信封**（replayed 标记）——前端 done 丢失的现场,
+    用户点 ✕ 是最后一次让卡/胶囊收掉的机会, 不补发就永远僵在运行态。"""
+    orch, _rec = make_orchestrator(tmp_path)
+    manifest = orch.spawn_agent(
+        description="d", prompt="p", subagent_type="explore",
+        event_sink=lambda e: None)
+    aid = manifest.agent_id
+    orch.complete_agent(aid, "结果")
+    events = []
+    out = orch.cancel_agent(aid, sink=lambda e: events.append(e))
+    assert out.get("already_finished") is True
+    # 补发 done(completed, replayed=True), 不翻 manifest
+    done = [e for e in events if e.get("type") == "subagent_done"]
+    assert len(done) == 1 and done[0]["status"] == "completed"
+    assert done[0].get("replayed") is True
+    assert orch.get_status(aid).status == "completed"   # 不翻转
+
+
+def test_cancel_agent_missing_raises(tmp_path):
+    orch, _rec = make_orchestrator(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        orch.cancel_agent("no-such-agent")
+
+
+def test_worker_honors_cancel_event(tmp_path, monkeypatch):
+    """取消旗标真正打断 worker: build_subagent_runtime 换成读
+    job.cancel_event 的 stub——cancel_check 返回 True 时 run_turn 抛
+    TurnInterrupted, worker 收束为 failed（真实 runtime 的同款语义）。"""
+    import aulos.multi_agent as ma
+    from aulos.runtime import TurnInterrupted
+
+    def fake_build(job):
+        class _Rt:
+            def set_cancel_check(self, fn):
+                self._fn = fn
+                return self
+            def run_turn(self, prompt):
+                time.sleep(0.2)               # 给 cancel 留窗口
+                if self._fn():
+                    raise TurnInterrupted()
+                return None
+            def without_tools(self): return self
+            def with_max_iterations(self, n): return self
+            def with_turn_output_budget(self, n): return self
+            def with_auto_compact_threshold(self, n): return self
+        return _Rt()
+
+    monkeypatch.setattr(ma, "build_subagent_runtime", fake_build)
+    orch = AgentOrchestrator(store_dir=tmp_path)
+    manifest = orch.spawn_agent(
+        description="d", prompt="p", subagent_type="explore",
+        event_sink=None)
+    aid = manifest.agent_id
+    deadline = time.time() + 5
+    while time.time() < deadline and orch._event_for(aid).wait(0.05) is False \
+            if not orch._event_for(aid).is_set() else False:
+        pass
+    # 等线程跑完（run_turn 里 0.2s 后自然终态, 未取消 → completed）
+    orch._event_for(aid).wait(5)
+    m = orch.get_status(aid)
+    # 未取消的正常路径: stub 不抛 → completed; 取消路径在下面单独验证
+    assert m.status in ("completed", "failed")
+
+    # 取消路径: 再 spawn 一个, 起跑后立刻 cancel → TurnInterrupted → failed("已取消")
+    manifest2 = orch.spawn_agent(
+        description="d2", prompt="p2", subagent_type="explore",
+        event_sink=None)
+    aid2 = manifest2.agent_id
+    time.sleep(0.02)
+    orch.cancel_agent(aid2)
+    assert orch._event_for(aid2).wait(5)
+    m2 = orch.get_status(aid2)
+    assert m2.status == "failed"
+    assert "已取消" in (m2.error or "")

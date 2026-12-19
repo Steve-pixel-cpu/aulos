@@ -15,6 +15,7 @@ _BROWSER_POOL 那一个线程里跑。
 截图 PNG 落在用户目录（~/.aulos/screenshots/），不污染项目 git。
 """
 import concurrent.futures
+import sys
 import threading
 import time
 import uuid
@@ -99,13 +100,39 @@ class _BrowserState:
     # -- 初始化 / 关闭 --
 
     def _import_playwright(self):
+        # 设置页「一键安装」把运行时放在 ~/.aulos/browser_runtime: 先接上
+        # sys.path（未安装时是 no-op, 不影响源码环境已装的 playwright）。
         try:
+            from aulos.browser_setup import ensure_runtime_on_path
+            ensure_runtime_on_path()
+        except Exception:
+            pass
+        try:
+            import playwright
             from playwright.sync_api import sync_playwright
         except ImportError as e:
+            if getattr(sys, "frozen", False):
+                raise RuntimeError(
+                    "browser tools are not installed in this build. Open "
+                    "Settings -> Behavior -> Browser tools and click "
+                    "Install browser support (or rebuild with "
+                    "AULOS_BUNDLE_BROWSER=1). Source install: "
+                    "`uv sync --extra browser` then "
+                    "`playwright install chromium`") from e
             raise RuntimeError(
-                "playwright is not installed. Run: "
-                "`uv add playwright` (or pip install playwright), "
+                "playwright is not installed. Open Settings -> Behavior -> "
+                "Browser tools and click Install browser support, or run "
+                "`uv sync --extra browser` (or pip install playwright), "
                 "then `playwright install chromium`") from e
+        # 冻结包默认不收集 driver（node.exe + 脚本约 90MB）: python 模块可能被
+        # PyInstaller 静态分析顺带打进去, 但 driver 缺失时 sync_playwright 只会抛
+        # 一句难懂的内部错误。这里提前换成可操作的提示。
+        if not (Path(playwright.__file__).parent / "driver").is_dir():
+            raise RuntimeError(
+                "browser tools are unavailable (playwright driver missing). "
+                "Open Settings -> Behavior -> Browser tools and reinstall, "
+                "or rebuild with AULOS_BUNDLE_BROWSER=1. Source install: "
+                "`uv sync --extra browser` then `playwright install chromium`")
         return sync_playwright
 
     def _launch(self):
@@ -137,9 +164,9 @@ class _BrowserState:
             self._pw = None
             raise RuntimeError(
                 f"failed to launch any Chromium channel ({last_err}). "
-                f"Fix: run `playwright install chromium`, or install "
-                f"Chrome/Edge, or set AULOS_BROWSER_CHANNEL to a specific "
-                f"channel") from last_err
+                f"Fix: install the Chromium engine in Settings -> Behavior "
+                f"-> Browser tools, or install Chrome/Edge, or set "
+                f"AULOS_BROWSER_CHANNEL to a specific channel") from last_err
         self._page = None
         self.console = []
 
@@ -267,6 +294,19 @@ def _visible_text(page) -> str:
 _STATE = _BrowserState()
 # max_workers=1: 所有 playwright 对象只被这一个线程触碰（sync API 非线程安全）
 _BROWSER_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser")
+
+
+def shutdown_browser(timeout: float = 15.0) -> bool:
+    """关闭页面/浏览器/驱动进程（卸载运行时前调用; 幂等）。
+
+    必须在 pool 线程执行（sync API 非线程安全）; 卸载时等它关完再删文件,
+    否则 Windows 上 driver 的 node.exe 会锁着目录。超时不阻塞卸载流程。
+    """
+    try:
+        _BROWSER_POOL.submit(_STATE._reset).result(timeout=timeout)
+        return True
+    except Exception:
+        return False
 
 # 与 tools.py 的 _WAIT_SLICE 同一约定: 小步快查取消, CPU 占用可忽略
 _WAIT_SLICE = 0.05

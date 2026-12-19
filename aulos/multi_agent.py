@@ -104,6 +104,10 @@ class AgentManifest(BaseModel):
     owner_pid: Optional[int] = None
 
 class AgentJob(BaseModel):
+    # cancel_event 是 threading.Event（跨线程置位用的可变对象, 非 pydantic
+    # 数据）: 允许任意类型, 不参与序列化（manifest 落盘不含它）。
+    model_config = {"arbitrary_types_allowed": True}
+
     manifest: AgentManifest
     prompt: str
     allowed_tools: set[str]
@@ -124,6 +128,11 @@ class AgentJob(BaseModel):
     # （worker 线程同样取不到 contextvar）。build_subagent_runtime 接到
     # runtime 的 set_cancel_check——run_turn 在迭代顶/工具批次前轮询。
     cancel_check: Optional[Callable[[], bool]] = None
+    # 单代理取消旗标（agent_cancel）: threading.Event, set 后该 worker 的
+    # cancel_check 返回 True → run_turn 在下一个历史一致点抛 TurnInterrupted
+    # → except 收束为 failed("已取消")。与 cancel_check（会话级停止）并联:
+    # 任一为真都打断。Event 而非 bool: orchestrator 需要跨线程置位。
+    cancel_event: Optional["threading.Event"] = None
 
 
 def allowed_tools_for_subagent(subagent_type: str) -> set[str]:
@@ -390,8 +399,16 @@ def build_subagent_runtime(job: AgentJob) -> ConversationRuntime:
     )
     # B3: 会话级停止旗标 → worker 的 cancel_check（run_turn 在迭代顶/
     # 工具批次前轮询, 与主对话同一打断机制）。无绑定时 None = 不打断。
-    if getattr(job, "cancel_check", None) is not None:
-        runtime = runtime.set_cancel_check(job.cancel_check)
+    # agent_cancel: job.cancel_event 置位同样打断——两个旗标并联, 任一为
+    # 真都抛 TurnInterrupted, worker except 收束为 failed("已取消")。
+    session_cancel = getattr(job, "cancel_check", None)
+    agent_cancel = getattr(job, "cancel_event", None)
+    if session_cancel is not None or agent_cancel is not None:
+        def _combined_cancel(_s=session_cancel, _a=agent_cancel) -> bool:
+            if _s is not None and _s():
+                return True
+            return _a is not None and _a.is_set()
+        runtime = runtime.set_cancel_check(_combined_cancel)
     return (runtime
             .with_max_iterations(worker_budget["max_iter"])
             .with_turn_output_budget(worker_budget["output_budget"])
@@ -459,6 +476,10 @@ class AgentOrchestrator:
         # （每轮轮询 = 一整次 LLM 推理; 等待应发生在 Python 阻塞层）。
         # 跨进程/重启后 Event 不在内存里, wait_agents 回落读盘兜底轮询。
         self._events: dict[str, threading.Event] = {}
+        # 单代理取消旗标（agent_cancel）: agent_id → Event。spawn 时由
+        # spawn_agent 同步登记（cancel_event 同源对象）; cancel_agent 对
+        # 跨进程/孤儿 manifest 补建（置位无害: 本进程没有线程在跑它）。
+        self._cancel_events: dict[str, threading.Event] = {}
         self._events_lock = threading.Lock()
 
     def _event_for(self, agent_id: str) -> threading.Event:
@@ -707,6 +728,12 @@ class AgentOrchestrator:
         # worker 可能瞬间跑完（_persist_terminal_state 会 set 一个尚不
         # 存在的 Event, 虽然补建安全, 但先登记让 wait 一开始就拿到正主）。
         self._event_for(agent_id)
+        # 单代理取消旗标: 同样在点火前建好, cancel_agent 跨线程 set 用。
+        # 注册表与 job.cancel_event 同源——cancel_agent 从注册表拿到的
+        # 就是 worker runtime 轮询的那个 Event。
+        cancel_event = threading.Event()
+        with self._events_lock:
+            self._cancel_events[agent_id] = cancel_event
 
         # workdir / api_config: 调用方显式传入优先（Web 按会话传）, 否则用
         # 编排器默认（workdir）/ 全局工厂（api_config → CLI 行为）
@@ -718,6 +745,7 @@ class AgentOrchestrator:
             api_config=api_config,
             event_sink=event_sink,
             cancel_check=cancel_check,
+            cancel_event=cancel_event,
         )
         # 卡片创建事件必须在点火之前发: worker 线程可能瞬间跑完（stub/
         # 极快任务）, 点火后才发的话镜像事件会跑到 started 前面, 前端按
@@ -909,3 +937,66 @@ class AgentOrchestrator:
         if manifest.status in (AgentStatus.COMPLETED.value, AgentStatus.FAILED.value):
             return
         self._persist_terminal_state(manifest=manifest, status=AgentStatus.FAILED.value, result=None, error=error)
+        self._signal_terminal(agent_id)
+
+    def cancel_agent(self, agent_id: str,
+                     sink: Optional[Callable[[dict], None]] = None) -> dict:
+        """单代理取消（agent_cancel / #sa-live 停止按钮）。
+
+        三件事, 幂等可重入:
+        1. 置位 job 的 cancel_event（spawn 时登记）——worker 的
+           cancel_check 在下一个历史一致点抛 TurnInterrupted, worker 线程
+           自己把终态落成 failed("已取消"), 结果不假造（L2 部分结果路径
+           仍然适用: 已产出的工具证据照常回传）。
+        2. 已知本进程 job 时同步把 running manifest 翻成 failed——不等
+           worker 撞检查点（长 bash 轮询里 worker 可能几十秒不回主循环）,
+           UI/manifest 立即反映用户意图。worker 随后收尾时 fail/complete
+           的终态保护会让步于这个已写入的 failed。
+        3. 发 subagent_done(failed, "已取消") 给前端翻卡片。
+        返回 {agent_id, status} 供工具回执。查无此 agent 抛 FileNotFoundError
+        （与 get_status 同口径）。"""
+        manifest = self.get_status(agent_id)
+        if manifest.status in (AgentStatus.COMPLETED.value,
+                               AgentStatus.FAILED.value):
+            # 终态让步: 取消来晚了, 不翻转。但**补发一次终态信封**——
+            # 走到这里说明前端还认为它在跑（done 事件丢失的现场: ok=None
+            # 事故里 worker 已死、卡片停在"运行中", 用户点 ✕ 才发现没反应),
+            # 不补发的话前端永远等不到翻卡信封, 胶囊/卡片僵在运行态
+            # （真实事故 20261219: 用户连点 ✕ 毫无反应）。done 幂等:
+            # 前端 onSubagentDone 对已终态卡是安全重放。
+            if sink is not None:
+                try:
+                    failed = manifest.status == AgentStatus.FAILED.value
+                    sink({"type": "subagent_done", "agent_id": agent_id,
+                          "status": "failed" if failed else "completed",
+                          "error": manifest.error,
+                          "duration_s": None, "replayed": True})
+                except Exception:
+                    pass
+            return {"agent_id": agent_id, "status": manifest.status,
+                    "already_finished": True}
+        # 1) 置位旗标（Event 缺口只在跨进程 manifest 上——那种情况本就
+        # 无法打断别的进程的线程, 只能落盘标 failed）
+        with self._events_lock:
+            ev = self._cancel_events.get(agent_id)
+            if ev is None:
+                ev = threading.Event()
+                self._cancel_events[agent_id] = ev
+        ev.set()
+        # 2) 立即落盘 failed（终态保护由 _persist_terminal_state 的调用方
+        # 保证: 此处 manifest 刚验过非终态; 与 worker 收尾竞态时先到先得）
+        try:
+            self._persist_terminal_state(
+                manifest=manifest, status=AgentStatus.FAILED.value,
+                result=None, error="已取消（用户请求）")
+        except Exception:
+            pass
+        # 3) 前端翻卡。信封与 _default_spawn_fn._emit_done 同构。
+        if sink is not None:
+            try:
+                sink({"type": "subagent_done", "agent_id": agent_id,
+                      "status": "failed", "error": "已取消（用户请求）"})
+            except Exception:
+                pass
+        self._signal_terminal(agent_id)
+        return {"agent_id": agent_id, "status": AgentStatus.FAILED.value}

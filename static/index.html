@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN" data-lang="zh" data-theme="dark">
 <head>
 <meta charset="UTF-8">
@@ -7,14 +7,14 @@
 <title>Aulos</title>
 <link rel="icon" type="image/png" href="/api/icon">
 <script>/* 桌面壳经 ?token= 打开页面: 把令牌种成 cookie, 后续 API/静态资源请求自动携带 */ (function(){try{var t=new URLSearchParams(location.search).get("token");if(t)document.cookie="aulos_token="+encodeURIComponent(t)+"; path=/; max-age=31536000; SameSite=Strict";}catch(e){}})();</script>
-<script>/* 主题/壁纸在绘制前应用，避免闪白 (dark | light | system) */ (function(){var de=document.documentElement;/* i18n: 语言也抢在首帧前, <html lang> 与 app.js 写透的 xc-lang 对齐 */var lg=localStorage.getItem("xc-lang");de.lang=lg==="en"?"en":"zh-CN";de.dataset.lang=lg==="en"?"en":"zh";var p=localStorage.getItem("xc-theme")||"system";de.dataset.theme=p==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":(p==="dark"||p==="light")?p:"dark";var a=localStorage.getItem("xc-accent");if(a&&a!=="gray")de.dataset.accent=a;if(localStorage.getItem("xc-style")==="fluent")de.dataset.style="fluent";if(localStorage.getItem("xc-bg")==="1")de.dataset.bg="1";/* data-bgv 不抢挂: 视频源未就绪时挂它会让空视频层+遮罩盖住界面, 造成"首帧暗底→亮画面"的硬切换(2026-11-03 现场根因); 改为视频 oncanplay 就绪时由 app.js 挂载 *//* 代码高亮主题 / 聊天密度 / 禅模式: 同样抢在首帧前, 防刷新闪回默认 */var hl=localStorage.getItem("xc-hl");if(hl&&hl!=="auto")de.dataset.hl=hl;var dn=localStorage.getItem("xc-density");if(dn&&dn!=="comfortable")de.dataset.density=dn;var ms=localStorage.getItem("xc-msgstyle");if(ms&&ms!=="document")de.dataset.msgstyle=ms;if(localStorage.getItem("xc-zen")==="1")de.dataset.zen="1";/* 壁纸亮度: 与 app.js applyBgBrightness 同一套公式, 绘制前设好防闪回默认 */var b=parseFloat(localStorage.getItem("xc-bg-bright"));if(!isFinite(b)||b<0||b>100)b=50;de.style.setProperty("--bg-dim",(2-b/50).toFixed(4));de.style.setProperty("--bg-surf",(1-.26*Math.max(-1,Math.min(1,(b-50)/50))).toFixed(4));})();</script>
+<script>/* 主题/壁纸在绘制前应用，避免闪白 (dark | light | system) */ (function(){var de=document.documentElement;/* i18n: 语言也抢在首帧前, <html lang> 与 app.js 写透的 xc-lang 对齐 */var lg=localStorage.getItem("xc-lang");de.lang=lg==="en"?"en":"zh-CN";de.dataset.lang=lg==="en"?"en":"zh";var p=localStorage.getItem("xc-theme")||"system";de.dataset.theme=p==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":(p==="dark"||p==="light")?p:"dark";var a=localStorage.getItem("xc-accent");if(a&&a!=="gray")de.dataset.accent=a;var st=localStorage.getItem("xc-style");if(st==="fluent")de.dataset.style="fluent";if(st==="fluent-mica"){de.dataset.style="fluent";de.dataset.mica="1";}if(localStorage.getItem("xc-bg")==="1")de.dataset.bg="1";/* data-bgv 不抢挂: 视频源未就绪时挂它会让空视频层+遮罩盖住界面, 造成"首帧暗底→亮画面"的硬切换(2026-11-03 现场根因); 改为视频 oncanplay 就绪时由 app.js 挂载 *//* 代码高亮主题 / 聊天密度 / 禅模式: 同样抢在首帧前, 防刷新闪回默认 */var hl=localStorage.getItem("xc-hl");if(hl&&hl!=="auto")de.dataset.hl=hl;var dn=localStorage.getItem("xc-density");if(dn&&dn!=="comfortable")de.dataset.density=dn;var ms=localStorage.getItem("xc-msgstyle");if(ms&&ms!=="document")de.dataset.msgstyle=ms;if(localStorage.getItem("xc-zen")==="1")de.dataset.zen="1";/* 壁纸亮度: 与 app.js applyBgBrightness 同一套公式, 绘制前设好防闪回默认 */var b=parseFloat(localStorage.getItem("xc-bg-bright"));if(!isFinite(b)||b<0||b>100)b=50;de.style.setProperty("--bg-dim",(2-b/50).toFixed(4));de.style.setProperty("--bg-surf",(1-.26*Math.max(-1,Math.min(1,(b-50)/50))).toFixed(4));})();</script>
 <!-- 渲染库本地化: jsdelivr 在国内时通时断, 同步 CDN 脚本一卡住, 整页解析
      阻塞、defer 的 app.js 永远不执行——表现为页面只剩骨架、点什么都没反应 -->
 <script src="/static/vendor/marked.umd.js"></script>
 <script src="/static/vendor/highlight.min.js"></script>
 <link rel="stylesheet" href="/static/vendor/katex.min.css">
 <script src="/static/vendor/katex.min.js"></script>
-<link rel="stylesheet" href="/static/app.css?v=20261212p"><link rel="stylesheet" href="/static/pet.css?v=20261212f">
+<link rel="stylesheet" href="/static/app.css?v=20261220b"><link rel="stylesheet" href="/static/pet.css?v=20261212f">
 </head>
 <body>
 
@@ -159,6 +159,7 @@
   </button>
 
   <div id="composer">
+    <div id="sa-live" hidden></div>
     <div id="input-card">
       <div id="ws-dock"></div>
       <div id="ctx-card" hidden>
@@ -337,6 +338,10 @@
         <button class="menu-item nav-item" data-section="mcp">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="6" rx="2"/><rect x="2" y="15" width="20" height="6" rx="2"/><path d="M6 9v3a1 1 0 001 1h10a1 1 0 001-1V9M6 18h.01M18 18h.01"/></svg>
           MCP
+        </button>
+        <button class="menu-item nav-item" data-section="remote">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v5m0 0-5.5 5M12 12l5.5 5"/></svg>
+          <span data-i18n="index.t238">远程实例</span>
         </button>
         <button class="menu-item nav-item" data-section="skills">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4L4.2 7.7l5.4-.8z"/></svg>
@@ -645,6 +650,31 @@
           </div>
           <input id="set-browser-slowmo" class="hex-input num-input" spellcheck="false" inputmode="numeric" placeholder="0" maxlength="5">
         </div>
+        <div class="al-sub"><span data-i18n="index.t213">浏览器工具</span></div>
+        <div class="set-row">
+          <div class="set-info">
+            <div class="set-name"><span data-i18n="index.t214">Playwright 运行时</span></div>
+            <div class="set-desc"><span id="browser-status-text" data-i18n="index.t215">检查中…</span></div>
+          </div>
+          <button type="button" class="icon-act" id="btn-browser-install" disabled><span id="browser-install-label" data-i18n="index.t216">安装浏览器支持</span></button>
+          <button type="button" class="icon-act" id="btn-browser-uninstall" hidden><span id="browser-uninstall-label" data-i18n="index.t224">卸载</span></button>
+        </div>
+        <div class="al-sub"><span data-i18n="index.t227">全文搜索</span></div>
+        <div class="set-row">
+          <div class="set-info">
+            <div class="set-name"><span data-i18n="index.t228">中文分词（jieba）</span></div>
+            <div class="set-desc"><span id="jieba-status-text" data-i18n="index.t229">检查中…</span></div>
+          </div>
+          <button type="button" class="icon-act" id="btn-jieba-install" disabled><span id="jieba-install-label" data-i18n="index.t230">安装中文分词</span></button>
+          <button type="button" class="icon-act" id="btn-jieba-uninstall" hidden><span id="jieba-uninstall-label" data-i18n="index.t224">卸载</span></button>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <div class="set-name"><span data-i18n="index.t231">搜索索引</span></div>
+            <div class="set-desc"><span id="search-status-text" data-i18n="index.t229">检查中…</span></div>
+          </div>
+          <button type="button" class="icon-act" id="btn-search-reindex" disabled><span id="search-reindex-label" data-i18n="index.t232">重建索引</span></button>
+        </div>
         <div class="al-sub"><span data-i18n="index.t116">命令白名单</span><span class="set-help" role="button" tabindex="0" aria-label="命令白名单说明" data-i18n-aria-label="index.attr034" data-i18n-tip="index.t117"git push" 命中 "git push origin main"）；组合命令里每一段"命中规则或属于只读探查"即可放行，带命令替换或写文件重定向的段永远不命中。保存后立即对所有会话生效"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="5.1" r=".95" fill="currentColor"/><path d="M8 7.4v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span></div>
         <div class="al-add-row">
           <input id="al-rule-input" class="hex-input txt-input" spellcheck="false" placeholder="例如: uv run pytest" data-i18n-placeholder="index.attr018" maxlength="200">
@@ -679,7 +709,41 @@
           <button type="button" class="icon-act" id="btn-mcp-reload"><span data-i18n="index.t128">重连全部</span></button>
         </div>
       </div>
-      <div class="sp-section-body" data-section="skills" style="display:none">
+            <div class="sp-section-body" data-section="remote" style="display:none">
+        <div class="sp-section"><span data-i18n="index.t238">远程实例</span></div>
+        <div id="remote-list" class="remote-list"></div>
+        <div id="remote-empty" class="sp-section-desc remote-empty" data-i18n="settings_page.remote.027">尚未添加远程实例</div>
+        <button type="button" class="icon-act remote-add-btn" id="btn-remote-add"><span data-i18n="settings_page.remote.018">添加远程实例</span></button>
+        <div id="remote-editor" class="remote-editor" style="display:none">
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-name" data-i18n="settings_page.remote.015">名称</div>
+              <input id="remote-name" class="hex-input txt-input" type="text" spellcheck="false"
+                     autocomplete="off" maxlength="80" placeholder="可选，默认使用主机名"
+                     data-i18n-placeholder="settings_page.remote.016">
+            </div>
+            <div class="set-row">
+              <div class="set-name" data-i18n="settings_page.remote.001">地址</div>
+              <input id="remote-url" class="hex-input txt-input" type="text" spellcheck="false"
+                     autocomplete="off" placeholder="http://192.168.1.9:8000"
+                     data-i18n-placeholder="settings_page.remote.002">
+            </div>
+            <div class="set-row">
+              <div class="set-name" data-i18n="settings_page.remote.003">令牌</div>
+              <input id="remote-token" class="hex-input txt-input" type="password" spellcheck="false"
+                     autocomplete="off" placeholder="远端 ~/.aulos/token"
+                     data-i18n-placeholder="settings_page.remote.004">
+            </div>
+          </div>
+          <div class="prov-actions">
+            <span id="remote-save-status" class="prov-save-status" aria-live="polite"></span>
+            <button type="button" class="icon-act" id="btn-remote-cancel" style="display:none"><span data-i18n="settings_page.remote.017">取消</span></button>
+            <button type="button" class="icon-act" id="btn-remote-test"><span data-i18n="settings_page.remote.005">测试连接</span></button>
+            <button type="button" class="icon-act" id="btn-remote-save"><span data-i18n="settings_page.remote.006">保存</span></button>
+          </div>
+        </div>
+      </div>
+<div class="sp-section-body" data-section="skills" style="display:none">
         <div class="sp-section">Skills<span class="set-help" role="button" tabindex="0" aria-label="Skills 说明" data-i18n-aria-label="index.attr037" data-i18n-tip="index.t129"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="5.1" r=".95" fill="currentColor"/><path d="M8 7.4v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span></div>
         <div class="skill-install-row">
           <input id="skill-repo-input" class="hex-input txt-input" spellcheck="false" placeholder="GitHub 仓库，如 anthropics/skills 或完整 URL" data-i18n-placeholder="index.attr021" maxlength="300">
@@ -772,6 +836,7 @@
 </div>
 
 <div id="toast"></div>
+<div id="sa-live" hidden></div>
 
 <!-- 消息刻度条悬停预览卡: 必须在 body 顶层(fixed + 视口坐标定位;
      放 #pane 内会被 Fluent 的 backdrop-filter 劫持包含块而错位) -->
@@ -809,19 +874,19 @@
        两者顶层自执行, 刻意放在 app.js 之后)
      → bubbles/msg-extras/ws-handlers(WS分派+全部处理器) → music/pet。
      后续拆分见 README「代码组织与拆分路线」; ?v= 手动 bump 双保险 -->
-<script src="/static/i18n/zh.js?v=20261212o" defer></script>
-<script src="/static/i18n/en.js?v=20261212o" defer></script>
+<script src="/static/i18n/zh.js?v=20261220a" defer></script>
+<script src="/static/i18n/en.js?v=20261220a" defer></script>
 <script src="/static/i18n/i18n.js?v=20261020b" defer></script>
 <script src="/static/ui-dialogs.js?v=20261010a" defer></script>
 <script src="/static/tooltip.js?v=20261010a" defer></script>
 <script src="/static/notify.js?v=20261010a" defer></script>
-<script src="/static/app.js?v=20261212n" defer></script>
+<script src="/static/app.js?v=20261220b" defer></script>
 <script src="/static/settings-extras.js?v=20261212h" defer></script>
 <script src="/static/bubbles.js?v=20261211a" defer></script>
 <script src="/static/msg-extras.js?v=20261207d" defer></script>
-<script src="/static/ws-handlers.js?v=20261212n" defer></script>
-<script src="/static/sidebar.js?v=20261212e" defer></script>
-<script src="/static/settings-page.js?v=20261212q" defer></script>
+<script src="/static/ws-handlers.js?v=20261219a" defer></script>
+<script src="/static/sidebar.js?v=20261220a" defer></script>
+<script src="/static/settings-page.js?v=20261218c" defer></script>
 <script src="/static/desktop.js?v=20261212c" defer></script>
 <script src="/static/music.js?v=20261212a" defer></script>
 <script src="/static/pet.js?v=20261211a" defer></script>

@@ -161,12 +161,16 @@ test("历史回放: 计划卡按消息序渲染, 不沉底", async () => {
   await new Promise(r => setTimeout(r, 20));
   const col = w.document.getElementById("msg-col-s1");
   assert.ok(col, "会话列应已创建");
-  const kids = [...col.children];
-  const planIdx = kids.findIndex(el => el.classList && el.classList.contains("plan-card"));
-  const summaryIdx = kids.findIndex(el => el.textContent && el.textContent.includes("后续总结消息"));
-  assert.ok(planIdx >= 0, "计划卡应渲染");
-  assert.ok(summaryIdx > planIdx,
-    `计划卡(第${planIdx}个节点)必须在后续消息(第${summaryIdx}个节点)之前, 不应沉底`);
+  // 2026-12-17: 已决议计划卡随探索过程收进本轮 .explore-group(.eg-trace),
+  // 不再是列的直接子节点——顺序断言改按 DOM 文档序, 且须在探索组内
+  const card = col.querySelector(".plan-card");
+  assert.ok(card, "计划卡应渲染");
+  const summary = [...col.children].find(el => el.textContent && el.textContent.includes("后续总结消息"));
+  assert.ok(summary, "后续总结消息应渲染");
+  assert.ok(card.compareDocumentPosition(summary) & 4,
+    "计划卡必须在后续消息之前(DOM 文档序), 不应沉底");
+  assert.equal(card.closest(".explore-group"), col.querySelector(".explore-group"),
+    "计划卡折进本轮探索组, 不游离在组外");
 });
 
 test.afterEach(async () => {

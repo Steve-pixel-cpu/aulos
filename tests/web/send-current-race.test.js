@@ -222,6 +222,7 @@ test("GET /api/sessions 永不返回, 消息也照常进入发送队列", async 
   await tick();
   const userMsg = sentMessages(api.runOf("new-b").ws).find(m => m.type === "user");
   assert.ok(userMsg && userMsg.text === "不等人");
-  assert.ok(calls.some(c => c.method === "GET" && c.url === "/api/sessions"),
+  assert.ok(calls.some(c => c.method === "GET"
+            && c.url.startsWith("/api/sessions")),
             "列表刷新在后台照常发起");
 });

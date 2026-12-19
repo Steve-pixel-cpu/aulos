@@ -107,6 +107,14 @@ async def api_add_session_allow_rule(session_id: str, request: dict):
     策略对象, 不落盘, 会话结束即失效。runtime 未组装时 409——能弹审批
     卡说明 runtime 已在, 这里只是防御。"""
     import aulos.server as server
+    # 远程会话: 会话级白名单透传远端(远端 runtime 才是权威)
+    from aulos.web import remote_instances as remote
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/allow-rules",
+            json_body={"rule": request.get("rule")})
     web_session = server._sessions.get(session_id)
     if web_session is None:
         raise HTTPException(status_code=404, detail=t("server_policy.003"))
@@ -228,7 +236,19 @@ async def api_permission_respond(request: dict):
     走同一 prompter.resolve 链路: 请求已被主窗批复/已过期时 resolve 静默
     忽略 stale id（FIFO 消费侧丢弃）, 幂等安全。"""
     import aulos.server as server
-    web_session = server._sessions.get(str(request.get("session_id") or ""))
+    sid = str(request.get("session_id") or "")
+    # 远程会话: 批复透传远端(挂起的 permission_request 挂在远端 prompter 上);
+    # 远端广播的 permission_resolved 事件经 WS 中继回到本地主窗, 卡片照常定格
+    from aulos.web import remote_instances as remote
+    target = remote.find_remote_session(sid)
+    if target:
+        inst, raw_sid = target
+        # body 里的 session_id 写的是前端命名空间 id, 转发前还原远端 raw id
+        body = dict(request)
+        body["session_id"] = raw_sid
+        return await remote.proxy_request(
+            inst, "POST", "/api/permissions/respond", json_body=body)
+    web_session = server._sessions.get(sid)
     if web_session is None:
         raise HTTPException(status_code=404, detail=t("server_policy.013"))
     prompter = web_session.prompter
