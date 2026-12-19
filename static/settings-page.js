@@ -956,11 +956,15 @@ document.querySelectorAll("#settings-page .sp-section-body").forEach(body => {
   });
 });
 
-/* ===================== 远程实例联邦（settings.json 的 remote 键）=====================
- * 照 MCP 卡片范式: GET 回显(token 不回传只回 has_token) / POST 保存 /
- * POST /test 服务端代发 ping(凭据不进浏览器)。保存成功后 loadSessions()
- * 立即合并远端列表——远端配置本身无需重启(后端每次请求重读文件)。 */
-let remoteTested = false;   // 本次编辑是否已通过测试连接(保存前置条件)
+/* ===================== 远程实例联邦（多实例列表 + 健康状态）=====================
+ * 参考桌面端 servers 管理: 列表 + 增删改 + 即时测试 + 状态点轮询。
+ * token 绝不回传页面: 列表只回 has_token; 编辑时令牌留空仅当地址未变
+ * 才由服务端沿用旧值(地址变更强制重填, 防旧凭据发给新主机)。 */
+let remoteInstancesCache = [];
+let remoteEditingId = null;      // null = 新增模式
+let remoteEditorOpen = false;
+let remotePollTimer = null;
+let remotePollBusy = false;
 
 function remoteStatus(msg, isErr) {
   const el = $("remote-save-status");
@@ -969,91 +973,264 @@ function remoteStatus(msg, isErr) {
   el.classList.toggle("err", !!isErr);
 }
 
-async function loadRemoteInstance() {
+function remoteHealthKey(state) {
+  if (state === "healthy") return "settings_page.remote.019";
+  if (state === "unauthorized") return "settings_page.remote.020";
+  if (state === "unreachable") return "settings_page.remote.021";
+  return "settings_page.remote.022";
+}
+
+function remoteStateOf(inst) {
+  return (inst && inst.health && inst.health.state) || "unknown";
+}
+
+function remoteActionBtn(text, act, inst, onClick, extraClass) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "remote-act" + (extraClass ? " " + extraClass : "");
+  b.dataset.act = act;
+  b.dataset.id = inst ? inst.id : "";
+  b.textContent = text;
+  b.onclick = onClick;
+  return b;
+}
+
+function renderRemoteList() {
+  const list = $("remote-list");
+  const empty = $("remote-empty");
+  if (!list) return;
+  if (empty) empty.style.display = remoteInstancesCache.length ? "none" : "";
+  list.innerHTML = "";
+  for (const inst of remoteInstancesCache) {
+    const state = remoteStateOf(inst);
+    const label = t(remoteHealthKey(state));
+    const row = document.createElement("div");
+    row.className = "remote-item-row";
+    row.dataset.id = inst.id;
+
+    const dot = document.createElement("span");
+    dot.className = "remote-dot " + state;
+    dot.title = label;
+    dot.setAttribute("aria-label", label);
+
+    const main = document.createElement("div");
+    main.className = "remote-item-main";
+    const name = document.createElement("div");
+    name.className = "remote-item-name";
+    name.textContent = inst.name || inst.url;
+    const url = document.createElement("div");
+    url.className = "remote-item-url";
+    url.textContent = inst.url;
+    main.appendChild(name);
+    main.appendChild(url);
+
+    const status = document.createElement("span");
+    status.className = "remote-item-status"
+      + (state === "healthy" ? " ok" : (state === "unauthorized" || state === "unreachable" ? " bad" : ""));
+    status.textContent = label;
+
+    const acts = document.createElement("div");
+    acts.className = "remote-item-actions";
+    acts.appendChild(remoteActionBtn(t("settings_page.remote.025"), "retry", inst,
+      ev => { ev.stopPropagation(); retryRemoteInstance(inst.id, ev.currentTarget); }));
+    acts.appendChild(remoteActionBtn(t("settings_page.remote.024"), "edit", inst,
+      ev => { ev.stopPropagation(); openRemoteEditor(inst); }));
+    acts.appendChild(remoteActionBtn(t("settings_page.remote.023"), "remove", inst,
+      ev => { ev.stopPropagation(); removeRemoteInstance(inst); }, "danger"));
+
+    row.appendChild(dot);
+    row.appendChild(main);
+    row.appendChild(status);
+    row.appendChild(acts);
+    list.appendChild(row);
+  }
+}
+
+function openRemoteEditor(inst) {
+  remoteEditorOpen = true;
+  remoteEditingId = inst ? inst.id : null;
+  const editor = $("remote-editor");
+  if (editor) editor.style.display = "";
+  $("remote-name").value = inst ? (inst.name || "") : "";
+  $("remote-url").value = inst ? (inst.url || "") : "";
+  const tokenEl = $("remote-token");
+  tokenEl.value = "";
+  tokenEl.placeholder = inst
+    ? t("settings_page.remote.013")
+    : t("settings_page.remote.004");
+  const cancelBtn = $("btn-remote-cancel");
+  if (cancelBtn) cancelBtn.style.display = "";
+  remoteStatus("");
+  try { $("remote-url").focus(); } catch (e) { }
+}
+
+function closeRemoteEditor() {
+  remoteEditorOpen = false;
+  remoteEditingId = null;
+  const editor = $("remote-editor");
+  if (editor) editor.style.display = "none";
+  $("remote-name").value = "";
+  $("remote-url").value = "";
+  $("remote-token").value = "";
+  remoteStatus("");
+}
+
+async function loadRemoteInstances() {
   try {
-    const r = await fetch("/api/remote-instance");
+    const r = await fetch("/api/remote-instances");
     if (!r.ok) return;
     const d = await r.json();
-    $("remote-url").value = d.url || "";
-    $("remote-token").value = "";          // token 不回显
-    $("remote-token").placeholder = d.has_token
-      ? t("settings_page.remote.013")
-      : t("settings_page.remote.004");
-    $("btn-remote-disable").style.display = d.configured ? "" : "none";
-    $("remote-status").textContent = d.configured
-      ? "● " + t("settings_page.remote.009") : t("settings_page.remote.008");
-    remoteTested = false;
-    remoteStatus("");
+    remoteInstancesCache = Array.isArray(d.instances) ? d.instances : [];
+    renderRemoteList();
+    if (remoteEditorOpen && remoteEditingId) {
+      const cur = remoteInstancesCache.find(x => x.id === remoteEditingId);
+      if (cur) {
+        $("remote-token").placeholder = t("settings_page.remote.013");
+      } else if (!remoteInstancesCache.some(x => x.id === remoteEditingId)) {
+        closeRemoteEditor();
+      }
+    }
   } catch (e) { /* 静默: 设置页其余部分不受影响 */ }
 }
 
 async function saveRemoteInstance() {
+  const name = $("remote-name").value.trim();
   const url = $("remote-url").value.trim();
   const token = $("remote-token").value.trim();
-  if (!url && !token) return;
-  if (!remoteTested) { remoteStatus(t("settings_page.remote.012"), true); return; }
-  const r = await fetch("/api/remote-instance", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, token })
-  });
-  const d = await r.json().catch(() => ({}));
-  if (r.ok && d.ok) {
-    remoteStatus(t("settings_page.remote.010"));
-    $("remote-token").value = "";
-    $("btn-remote-disable").style.display = "";
-    $("remote-status").textContent = "● " + t("settings_page.remote.009");
-    if (typeof loadSessions === "function") loadSessions();   // 立即合并远端列表
-  } else {
-    remoteStatus(d.detail || String(r.status), true);
+  const btn = $("btn-remote-save");
+  if (btn) btn.disabled = true;
+  remoteStatus(t("settings_page.remote.030"));
+  try {
+    const editing = remoteEditorOpen && remoteEditingId;
+    const resp = await fetch(
+      editing ? "/api/remote-instances/" + encodeURIComponent(remoteEditingId)
+              : "/api/remote-instances",
+      {
+        method: editing ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, url, token })
+      });
+    const d = await resp.json().catch(() => ({}));
+    if (resp.ok && d.ok) {
+      closeRemoteEditor();
+      await loadRemoteInstances();
+      if (typeof toast === "function") toast(t("settings_page.remote.026"));
+      if (typeof loadSessions === "function") loadSessions();
+    } else {
+      remoteStatus(d.detail || String(resp.status), true);
+    }
+  } catch (e) {
+    remoteStatus(String(e), true);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
 async function testRemoteInstance() {
   const btn = $("btn-remote-test");
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   remoteStatus(t("settings_page.remote.005") + "…");
   try {
-    const r = await fetch("/api/remote-instance/test", {
+    const body = {
+      url: $("remote-url").value.trim(),
+      token: $("remote-token").value.trim()
+    };
+    if (remoteEditorOpen && remoteEditingId) body.instance_id = remoteEditingId;
+    const r = await fetch("/api/remote-instances/test", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: $("remote-url").value.trim(),
-                             token: $("remote-token").value.trim() })
+      body: JSON.stringify(body)
     });
     const d = await r.json().catch(() => ({}));
-    remoteStatus(d.detail || String(r.status), !d.ok);
-    if (d.ok) remoteTested = true;
+    remoteStatus(d.detail || String(r.status), !d.ok || !r.ok);
   } catch (e) {
     remoteStatus(String(e), true);
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
 }
 
-async function disableRemoteInstance() {
-  const r = await fetch("/api/remote-instance", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled: false })
-  });
-  if (r.ok) {
-    remoteTested = false;
-    remoteStatus(t("settings_page.remote.011"));
-    $("btn-remote-disable").style.display = "none";
-    $("remote-status").textContent = t("settings_page.remote.008");
-    $("remote-url").value = "";
-    $("remote-token").value = "";
+async function retryRemoteInstance(id, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch("/api/remote-instances/" + encodeURIComponent(id) + "/test", {
+      method: "POST"
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const inst = remoteInstancesCache.find(x => x.id === id);
+      if (inst) {
+        inst.health = Object.assign({}, inst.health || {}, {
+          state: d.state || "unknown", status: d.status,
+          latency_ms: d.latency_ms, checked_at: Date.now() / 1000
+        });
+        renderRemoteList();
+      }
+      if (!d.ok && d.detail && typeof toast === "function") toast(d.detail);
+    } else if (d.detail && typeof toast === "function") {
+      toast(d.detail);
+    }
+  } catch (e) {
+    if (typeof toast === "function") toast(String(e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function removeRemoteInstance(inst) {
+  if (typeof confirmDialog === "function") {
+    const ok = await confirmDialog(t("settings_page.remote.029", { p0: inst.name || inst.url }), {
+      title: t("settings_page.remote.023"),
+      okText: t("settings_page.remote.023"),
+      danger: true
+    });
+    if (!ok) return;
+  }
+  try {
+    const r = await fetch("/api/remote-instances/" + encodeURIComponent(inst.id), { method: "DELETE" });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      if (typeof toast === "function") toast(d.detail || String(r.status));
+      return;
+    }
+    if (remoteEditingId === inst.id) closeRemoteEditor();
+    await loadRemoteInstances();
     if (typeof loadSessions === "function") loadSessions();
+    if (typeof toast === "function") toast(t("settings_page.remote.011"));
+  } catch (e) {
+    if (typeof toast === "function") toast(String(e));
   }
 }
 
-const _btnRemoteTest = $("btn-remote-test");
-if (_btnRemoteTest) _btnRemoteTest.onclick = testRemoteInstance;
-const _btnRemoteSave = $("btn-remote-save");
-if (_btnRemoteSave) _btnRemoteSave.onclick = saveRemoteInstance;
-const _btnRemoteDisable = $("btn-remote-disable");
-if (_btnRemoteDisable) _btnRemoteDisable.onclick = disableRemoteInstance;
-/* 重新编辑输入后, 旧的"已测试"作废, 须重测再保存 */
-for (const id of ["remote-url", "remote-token"]) {
-  const el = $(id);
-  if (el) el.addEventListener("input", () => { remoteTested = false; });
+function startRemotePoll() {
+  if (remotePollTimer) return;
+  remotePollTimer = setInterval(async () => {
+    const modal = $("settings-modal");
+    if (!modal || !modal.classList.contains("open")) return;
+    const sec = document.querySelector('.sp-section-body[data-section="remote"]');
+    if (sec && sec.style.display === "none") return;
+    if (remotePollBusy) return;
+    remotePollBusy = true;
+    try { await loadRemoteInstances(); } finally { remotePollBusy = false; }
+  }, 4000);
+}
+
+function stopRemotePoll() {
+  if (remotePollTimer) { clearInterval(remotePollTimer); remotePollTimer = null; }
+}
+
+{
+  const addBtn = $("btn-remote-add");
+  if (addBtn) addBtn.onclick = () => openRemoteEditor(null);
+  const cancelBtn = $("btn-remote-cancel");
+  if (cancelBtn) cancelBtn.onclick = closeRemoteEditor;
+  const testBtn = $("btn-remote-test");
+  if (testBtn) testBtn.onclick = testRemoteInstance;
+  const saveBtn = $("btn-remote-save");
+  if (saveBtn) saveBtn.onclick = saveRemoteInstance;
+  for (const id of ["remote-name", "remote-url", "remote-token"]) {
+    const el = $(id);
+    if (el) el.addEventListener("input", () => remoteStatus(""));
+  }
 }
 
 function openSettings() {  themeDd.setValue(themePref());   // 每次打开回显当前值
@@ -1067,7 +1244,8 @@ function openSettings() {  themeDd.setValue(themePref());   // 每次打开回�
   loadSearchStatus();                // 全文搜索: 分词器 + 索引状态（失败静默）
   loadProviders().then(renderProviderSettings);   // 拉取供应商配置并渲染
   loadMcpServers().then(renderMcpSettings);       // 拉取 MCP 配置与连接状态并渲染
-  loadRemoteInstance();                           // 远程实例联邦: 回显配置（失败静默）
+  loadRemoteInstances();                         // 远程实例列表 + 健康状态（失败静默）
+  startRemotePoll();                             // 设置页打开期间轮询健康状态
   renderAllowlistSettings();                      // 拉取命令白名单并渲染
   renderDenylistSettings();                       // 拒绝清单
   renderSensitivePathsSettings();                 // 用户敏感路径
@@ -1080,6 +1258,7 @@ function openSettings() {  themeDd.setValue(themePref());   // 每次打开回�
   if (cur) syncSettingsSection(cur);   // 回显当前节 + 标题（语言切换后重取词）
 }
 function closeSettings() {
+  stopRemotePoll();
   $("settings-modal").classList.remove("open");
   $("input").focus();
 }

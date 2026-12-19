@@ -691,117 +691,154 @@ async def api_open_config():
 
 
 # ---------------------------------------------------------------------------
-# 远程实例联邦: 设置页图形化配置（读改写 settings.json 的 remote 键）
+# 远程实例联邦: 多实例设置页图形化配置(委托 aulos.web.remote_instances)
 # ---------------------------------------------------------------------------
 
-def _read_remote_cfg() -> dict:
-    try:
-        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    cfg = data.get("remote") if isinstance(data, dict) else None
-    return cfg if isinstance(cfg, dict) else {}
+from aulos.web import remote_instances as _ri
 
 
-def _write_remote_cfg(cfg: Optional[dict]) -> None:
-    """读-改-写 settings.json 的 remote 键(其他键原样保留); None=删除该键。
-    失败降级为不持久化, 不打断请求(与 _save_setting 同策略)。"""
+def _remote_error(e: Exception):
+    if isinstance(e, _ri.RemoteNotFound):
+        raise HTTPException(status_code=404, detail=e.detail())
+    if isinstance(e, _ri.RemoteConfigError):
+        raise HTTPException(status_code=400, detail=e.detail())
+    raise e
+
+
+@app.get("/api/remote-instances")
+async def api_remote_instances_list():
+    """列出全部远程实例(token 只回 has_token, 绝不回传明文)。"""
+    instances = _ri.list_instances()
+    _ri.trigger_probes(instances)
+    return {"instances": [_ri.instance_view(i) for i in instances]}
+
+
+@app.post("/api/remote-instances")
+async def api_remote_instances_create(request: dict):
     try:
-        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except (OSError, ValueError):
-        data = {}
-    if cfg is None:
-        data.pop("remote", None)
-    else:
-        data["remote"] = cfg
+        inst = _ri.create_instance(
+            url=request.get("url"), token=request.get("token"),
+            name=request.get("name"))
+    except Exception as e:
+        _remote_error(e)
+    _ri.trigger_probe(inst)
+    return {"ok": True, "instance": _ri.instance_view(inst)}
+
+
+@app.put("/api/remote-instances/{instance_id}")
+@app.patch("/api/remote-instances/{instance_id}")
+async def api_remote_instances_update(instance_id: str, request: dict):
     try:
-        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS_FILE.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+        inst = _ri.update_instance(
+            instance_id,
+            url=request.get("url") if "url" in request else None,
+            token=request.get("token") if "token" in request else None,
+            name=request.get("name") if "name" in request else None)
+    except Exception as e:
+        _remote_error(e)
+    _ri.trigger_probe(inst)
+    return {"ok": True, "instance": _ri.instance_view(inst)}
+
+
+@app.delete("/api/remote-instances/{instance_id}")
+async def api_remote_instances_delete(instance_id: str):
+    try:
+        _ri.delete_instance(instance_id)
+    except Exception as e:
+        _remote_error(e)
+    return {"ok": True}
+
+
+@app.post("/api/remote-instances/test")
+async def api_remote_instances_test(request: dict):
+    """测试未保存/编辑中的配置: url 与 token 各自独立解析生效值。"""
+    try:
+        return await _ri.test_connection(
+            instance_id=request.get("instance_id"),
+            url=request.get("url") or "",
+            token=request.get("token") or "")
+    except Exception as e:
+        _remote_error(e)
+
+
+@app.post("/api/remote-instances/{instance_id}/test")
+async def api_remote_instance_probe(instance_id: str):
+    """按已存配置立即重新探测并更新健康状态。"""
+    try:
+        return await _ri.test_connection(instance_id=instance_id)
+    except Exception as e:
+        _remote_error(e)
+
+
+@app.get("/api/remote-instances/{instance_id}/providers")
+async def api_remote_instance_providers(instance_id: str):
+    """代理远端模型列表: 选中远端会话时使用远端自己的 provider 配置。
+
+    只回传 id/name/enabled/models 与 active, 不透传远端 api_key/base_url。
+    """
+    inst = _ri.get_instance(instance_id)
+    if inst is None:
+        _remote_error(_ri.RemoteNotFound())
+    resp = await _ri.proxy_request(inst, "GET", "/api/providers")
+    if resp.status_code != 200:
+        return resp
+    try:
+        data = json.loads(resp.body)
+    except Exception:
+        raise HTTPException(status_code=502, detail=t("server_settings.048", {"p0": "invalid providers payload"}))
+    return _ri.sanitize_providers_payload(data)
+
+
+# ----- 旧单实例端点兼容(保留给旧调用方; 新 UI 一律用 /api/remote-instances) -----
+
+def _legacy_primary():
+    instances = _ri.list_instances()
+    if not instances:
+        return None
+    return next((i for i in instances if i.id == "legacy"), instances[0])
 
 
 @app.get("/api/remote-instance")
 async def api_remote_instance_get():
-    """回显远程实例配置。token 不回传(只回 has_token), 防止页面上泄露。"""
-    cfg = _read_remote_cfg()
-    return {"configured": bool(cfg.get("url") and cfg.get("token")),
-            "url": str(cfg.get("url") or ""),
-            "has_token": bool(cfg.get("token"))}
+    inst = _legacy_primary()
+    if inst is None:
+        return {"configured": False, "url": "", "has_token": False}
+    return {"configured": True, "url": inst.url, "has_token": True}
 
 
 @app.post("/api/remote-instance")
 async def api_remote_instance_set(request: dict):
-    """保存远程实例配置。
-
-    token 空 + 已有配置 = 保留现值(编辑 url 不必重贴 token);
-    enabled=false = 断开联邦(删除 remote 键, 即回纯本地)。
-    """
-    if request.get("enabled") is False:
-        _write_remote_cfg(None)
-        return {"ok": True, "configured": False}
-    url = str(request.get("url") or "").strip().rstrip("/")
-    if url and "://" not in url:
-        url = "http://" + url
-    token = str(request.get("token") or "").strip()
-    old = _read_remote_cfg()
-    if not token:
-        token = str(old.get("token") or "")
-    if not url or not token:
-        raise HTTPException(status_code=400,
-                            detail=t("server_settings.047"))
-    _write_remote_cfg({"url": url, "token": token})
-    return {"ok": True, "configured": True, "url": url, "has_token": True}
+    try:
+        if request.get("enabled") is False:
+            inst = _legacy_primary()
+            if inst is not None:
+                _ri.delete_instance(inst.id)
+            return {"ok": True, "configured": False}
+        inst = _legacy_primary()
+        if inst is None:
+            created = _ri.create_instance(
+                url=request.get("url"), token=request.get("token"))
+            return {"ok": True, "configured": True, "url": created.url,
+                    "has_token": True}
+        updated = _ri.update_instance(
+            inst.id, url=request.get("url"),
+            token=request.get("token") if "token" in request else "",
+            name=None)
+        return {"ok": True, "configured": True, "url": updated.url,
+                "has_token": True}
+    except Exception as e:
+        _remote_error(e)
 
 
 @app.post("/api/remote-instance/test")
 async def api_remote_instance_test(request: dict):
-    """测试连接: 服务端代发 GET /api/ping(凭据不进浏览器网络层)。
-
-    url 省略时测当前已存配置。返回 {ok, detail}: ok=true 时 detail 带
-    远端会话数。复用 remote_peer 的探活逻辑, 门禁错误(403)单独提示。
-    """
-    import aiohttp
-    from aulos.web.remote_peer import _auth, load_peer, SETTINGS_FILE as RP_SETTINGS
-    url = str(request.get("url") or "").strip().rstrip("/")
-    if url and "://" not in url:
-        url = "http://" + url
-    token = str(request.get("token") or "").strip()
-    if not url or not token:
-        peer = load_peer()
-        if peer is None:
-            raise HTTPException(status_code=400,
-                                detail=t("server_settings.047"))
-        url, token = peer.base, peer.token
+    """旧测试端点: 省略 url/token 时测当前已存配置。"""
     try:
-        from aulos.web.remote_peer import _shared_session
-        s = _shared_session()
-        async with s.get(f"{url}/api/ping",
-                         headers={"x-aulos-token": token}) as r:
-            if r.status == 403:
-                return {"ok": False, "status": 403,
-                        "detail": t("server_settings.049")}
-            if r.status != 200:
-                return {"ok": False, "status": r.status,
-                        "detail": t("server_settings.050", {"p0": r.status})}
-            body = await r.json(content_type=None)
-        if not isinstance(body, dict) or body.get("app") != "aulos":
-            return {"ok": False, "detail": t("server_settings.051")}
-        # 再探会话列表, 顺带回带会话数(失败不算致命, ping 已证明可达)
-        count = None
-        try:
-            async with s.get(f"{url}/api/sessions",
-                             headers={"x-aulos-token": token}) as r2:
-                if r2.status == 200:
-                    d2 = await r2.json(content_type=None)
-                    count = len(d2.get("sessions") or [])
-        except Exception:
-            pass
-        return {"ok": True,
-                "detail": t("server_settings.052",
-                            {"p0": count if count is not None else "?"})}
+        inst = _legacy_primary()
+        iid = inst.id if inst is not None else None
+        return await _ri.test_connection(
+            instance_id=iid,
+            url=request.get("url") or "",
+            token=request.get("token") or "")
     except Exception as e:
-        return {"ok": False, "detail": t("server_settings.048", {"p0": e})}
+        _remote_error(e)

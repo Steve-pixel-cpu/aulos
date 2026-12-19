@@ -143,7 +143,8 @@ def test_实时行时间戳为纳秒_日期过滤可用(store):
         assert abs(v - now_ns) < 2 * 86400 * 1e9, f"ts not in ns: {v}"
     assert last_ts >= first_ts
     # 日期过滤按纳秒比较: 今天的会话用今天的日期能查到, 明天的窗口查不到
-    today = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+    # 日期口径与 _date_bounds 一致: naive 本地日期（strptime.timestamp 按本地时区取当天边界）
+    today = _dt.datetime.now().strftime("%Y-%m-%d")
     assert "s1" in si.search_sessions_fts(store, "omega", date_from=today, date_to=today)
     assert si.search_sessions_fts(store, "omega", date_from="2099-01-01", date_to="2099-01-02") == {}
 

@@ -113,9 +113,8 @@ from aulos.main import (
 from aulos.mcp_client import MCP_TOOL_PREFIX, get_mcp_manager
 from aulos import retry
 
-# 远程实例联邦: 列表合并 + 会话级请求透传(历史/改题/归档/WS 等)
-from aulos.web.remote_peer import (is_remote, load_peer, proxy_request,
-                                   relay_ws, remote_sessions)
+# 远程实例联邦: 多实例注册表 + 会话级请求透传(历史/改题/归档/WS 等)
+from aulos.web import remote_instances as remote
 
 from aulos.models import (
     Message,
@@ -2168,16 +2167,17 @@ def api_list_sessions():
     # 按最近活跃排序: mtime=最后一条消息落盘时间为主键(启动恢复/「最新会话」
     # 语义都是最近活跃而非最新创建), id 作同秒创建的兜底; pending(mtime=0)沉底
     items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
-    # 远程实例联邦: 远端会话列表合并进同一响应(id 同为时间戳格式但两侧
-    # 实例独立生成, 撞车概率可忽略; 万一撞车本地条目在前, 语义=本地优先)
-    items.extend(remote_sessions())
+    # 远程实例联邦: 各实例远端会话带命名空间 id(remote:<iid>:<raw>)合并进
+    # 同一响应, 多实例同 raw id 不冲突; 本地条目 id 永不撞命名空间
+    items.extend(remote.remote_sessions(wait_first=True))
     # 防抖排序: mtime 主键不变; 同 mtime 时本地条目恒排远端之前(reverse
     # 降序下 remote 后缀取值更大=沉后), 杜绝两侧并列条目在多次响应间翻转
     items.sort(key=lambda item: (item["mtime"],
                                  1 if not item.get("remote") else 0,
                                  item["id"]), reverse=True)
     store.flush_meta_cache()   # 下次启动免去 250+ 会话整文件重解析
-    return {"sessions": items}
+    return {"sessions": items,
+            "remote_instances": remote.remote_instance_summaries()}
 
 
 @app.post("/api/sessions")
@@ -2188,6 +2188,38 @@ async def api_create_session(payload: Optional[dict] = Body(None)):
     让列表/历史接口在落盘前就能认出它。可选携带 workdir: 侧栏项目行"新建任务"
     进入时预选的目录，创建即绑定，列表立刻归组（WS 首条消息的绑定仍是兜底）。
     """
+    payload = payload or {}
+    # 远程联邦: 显式 instance_id = 在该远端实例上新建会话。透传远端
+    # POST /api/sessions(本地只做命名空间包装), workdir 合法性由远端校验;
+    # 成功后注入列表缓存, 侧栏立即可见, 不等远端列表 TTL 刷新。
+    instance_id = str(payload.get("instance_id") or "").strip()
+    if instance_id:
+        inst = remote.get_instance(instance_id)
+        if inst is None:
+            raise HTTPException(status_code=404,
+                                detail=remote.RemoteNotFound().detail())
+        raw_wd = str(payload.get("workdir") or "").strip()
+        resp = await remote.proxy_request(
+            inst, "POST", "/api/sessions",
+            json_body={"workdir": raw_wd} if raw_wd else None)
+        if resp.status_code != 200:
+            return resp
+        raw_sid = ""
+        workdir = None
+        try:
+            data = json.loads(resp.body)
+            raw_sid = str(data.get("id") or "").strip()
+            if data.get("workdir"):
+                workdir = str(data["workdir"])
+        except Exception:
+            raw_sid = ""
+        if not raw_sid:
+            raise HTTPException(status_code=502, detail=t(
+                "server_settings.048", {"p0": "invalid session payload"}))
+        remote.note_remote_session_created(inst, raw_sid, workdir)
+        return {"id": remote.make_remote_sid(inst.id, raw_sid),
+                "workdir": workdir, "remote": True,
+                "instance_id": inst.id, "instance_name": inst.name}
     existing = set(store.list_sessions()) | _pending_sessions
     sid = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     while sid in existing:  # 同秒重建撞 id → 追加后缀区分
@@ -2226,11 +2258,12 @@ async def api_create_session(payload: Optional[dict] = Body(None)):
 @app.delete("/api/sessions/{session_id}")
 async def api_delete_session(session_id: str):
     """删除会话: 删磁盘 JSONL + 清内存态。对话进行中的会话拒删。"""
-    # 远程会话: 透传删除到远端实例(本地 store 无此 id, 顺序在本地查之前)
-    if session_id not in _sessions and session_id not in _pending_sessions \
-            and await is_remote(session_id):
-        return await proxy_request("DELETE",
-                                   f"/api/sessions/{session_id}")
+    # 远程会话: 命名空间 id 确定性路由透传删除(本地 store 无此 id)
+    if session_id not in _sessions and session_id not in _pending_sessions:
+        target = remote.find_remote_session(session_id)
+        if target:
+            inst, raw_sid = target
+            return await remote.proxy_session_request(inst, raw_sid, "DELETE")
     web_session = _sessions.get(session_id)
     if web_session is not None and web_session.busy:
         raise HTTPException(status_code=409, detail=t("server.011"))
@@ -2310,10 +2343,16 @@ async def api_batch_archive_sessions(request: dict):
 @app.post("/api/sessions/{session_id}/archive")
 async def api_archive_session(session_id: str, request: dict):
     """归档/恢复: 追加一条 archive 记录（展示取最新）。对话中的会话拒归档。"""
-    if await is_remote(session_id):
-        return await proxy_request(
-            "POST", f"/api/sessions/{session_id}/archive",
-            json_body={"archived": request.get("archived")})
+    target = remote.find_remote_session(session_id)
+    if target:
+        # 远端会话不支持归档(本地不收藏远程归档); 仅保留 archived=false
+        # 的恢复语义, 让此前已被归档的远端会话能正常回主列表。
+        if request.get("archived") is not False:
+            raise HTTPException(status_code=400, detail=t("server.030"))
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/archive",
+            json_body={"archived": False})
     archived = request.get("archived")
     if not isinstance(archived, bool):
         raise HTTPException(status_code=422, detail=t("server.014"))
@@ -2330,9 +2369,11 @@ async def api_archive_session(session_id: str, request: dict):
 @app.post("/api/sessions/{session_id}/pin")
 async def api_pin_session(session_id: str, request: dict):
     """置顶/取消: 追加一条 pin 记录（展示取最新）。置顶不影响对话, busy 不拒。"""
-    if await is_remote(session_id):
-        return await proxy_request(
-            "POST", f"/api/sessions/{session_id}/pin",
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/pin",
             json_body={"pinned": request.get("pinned")})
     pinned = request.get("pinned")
     if not isinstance(pinned, bool):
@@ -2350,9 +2391,11 @@ async def api_rename_session(session_id: str, request: dict):
     title = str(request.get("title") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail=t("server.017"))
-    if await is_remote(session_id):
-        return await proxy_request(
-            "POST", f"/api/sessions/{session_id}/rename",
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/rename",
             json_body={"title": title[:60]})
     title = title[:60]
     if session_id not in set(store.list_sessions()):
@@ -2373,9 +2416,11 @@ async def api_set_session_workdir(session_id: str, request: dict):
     会话退为"任务"。解除绑定常由"移除项目"批量调用——不删会话, 磁盘文件不动。
     未落盘的会话（pending）同样允许解绑: 记录落盘, 与首条消息共处一个 JSONL。
     """
-    if await is_remote(session_id):
-        return await proxy_request(
-            "POST", f"/api/sessions/{session_id}/workdir",
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST", "/workdir",
             json_body={"workdir": request.get("workdir")})
     web_session = _sessions.get(session_id)
     if web_session is not None and web_session.busy:
@@ -2696,21 +2741,13 @@ async def api_search_sessions(q: str = ""):
 
     from aulos.search_index import search_sessions_fts
     local_hits = await anyio.to_thread.run_sync(search_sessions_fts, store, q)
-    # 远程联邦: 远端索引在其本机, 本地查不到——把 q 透传远端按同契约合并
-    peer = load_peer()
-    if peer and q.strip():
+    # 远程联邦: 远端索引在其本机, 本地查不到——把 q 透传所有实例, 复用
+    # 共享连接池(不再每次新建 ClientSession), 结果 key 带命名空间前缀合并
+    if q.strip():
         try:
-            import aiohttp
-            async with aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(total=6)) as s:
-                async with s.get(f"{peer.base}/api/sessions/search",
-                                 params={"q": q},
-                                 headers={"x-aulos-token": peer.token}) as r:
-                    if r.status == 200:
-                        data = await r.json()
-                        if isinstance(data, dict):
-                            for k, v in data.items():
-                                local_hits.setdefault(k, v)
+            remote_hits = await remote.search_remote_sessions(q)
+            for k, v in remote_hits.items():
+                local_hits.setdefault(k, v)
         except Exception as e:
             log.debug("remote search skipped: %s", e)
     return local_hits
@@ -2719,9 +2756,11 @@ async def api_search_sessions(q: str = ""):
 @app.get("/api/sessions/{session_id}/messages")
 async def api_get_messages(session_id: str):
     # 远程会话: 历史透传(两侧返回结构同构, 前端无感)
-    if await is_remote(session_id):
-        return await proxy_request("GET",
-                                   f"/api/sessions/{session_id}/messages")
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        return await remote.proxy_session_request(
+            inst, raw_sid, "GET", "/messages")
     if session_id not in set(store.list_sessions()):
         # 新建后尚未落盘的会话: 返回空历史而不是 404——否则前端"新建会话"
         # 会走加载失败分支，渲染成空白
@@ -2812,15 +2851,15 @@ async def _start_daily_stream_prune() -> None:
 
 
 async def _register_main_loop() -> None:
-    """联邦后台刷新任务需要主 loop 引用(线程池上下文投递用)。"""
-    from aulos.web.remote_peer import set_main_loop
-    set_main_loop(asyncio.get_running_loop())
+    """联邦后台刷新/健康轮询需要主 loop 引用并启动周期探测。"""
+    remote.set_main_loop(asyncio.get_running_loop())
+    remote.start_health_monitor()
 
 
 async def _close_remote_session() -> None:
-    """进程退出时释放联邦共享连接池。"""
-    from aulos.web.remote_peer import aclose_shared_session
-    await aclose_shared_session()
+    """进程退出时停止健康轮询并释放联邦共享连接池。"""
+    await remote.stop_health_monitor()
+    await remote.aclose_shared_session()
 
 
 app.router.add_event_handler("startup", _startup_maintenance)
@@ -2932,11 +2971,11 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
         await websocket.close(code=1008)
         return
     # 远程联邦: 远端会话的 WS 在门禁后短路——本地 accept 后双向中继到
-    # 远端 /ws/{sid}(协议纯透传, busy/权限/模型切换等全部类型天然兼容),
+    # 远端 /ws/{raw_sid}(帧 session_id 命名空间重写, busy/权限/模型切换全兼容),
     # 不创建本地 web_session、不进本地 dispatch。
-    if await is_remote(session_id):
+    if remote.find_remote_session(session_id):
         await websocket.accept()
-        await relay_ws(websocket, session_id)
+        await remote.relay_ws(websocket, session_id)
         return
     await websocket.accept()
     web_session = get_or_create_web_session(session_id)

@@ -36,6 +36,8 @@ const state = {
   draftDir: null,           // 草稿态预选的项目目录（侧栏项目行 + 进入时带上）
   draftMode: null,          // 草稿态预选的权限模式: 建会话后先于首条消息下发
   draftPlan: null,          // 草稿态预选的计划开关（与 draftMode 配对下发）
+  draftRemote: null,        // 草稿态目标远端实例: 远程分组"+"新建任务时带上, 首条消息在远端建会话
+  draftRemoteModel: null,   // 草稿态预选的远端模型（provider|model, WS 首条消息前下发）
   serverWorkspace: null,    // 服务进程工作区名（无会话目录时的兜底展示）
   // 三设置的全局默认值（loadSettings 从 /api/settings 填充）: 无自己覆盖值的
   // 会话/草稿态, 下拉框回落到这里——否则会残留上一个会话的显示值,
@@ -44,6 +46,8 @@ const state = {
   runs: {},                 // sessionId → 运行态（多会话并行: 各自 WS/流式指针/审批）
   llmStatus: { ok: null, detail: "" },  // 后端↔大模型服务连通态（llm_status 事件/建连快照更新）
   fulltext: null,           // 全文搜索态: { query, hits, pending, seq }（null = 无）
+  remoteInstances: [],      // 远程实例摘要: [{id, name, url, health:{state,...}}]
+  remoteProviders: new Map(), // 远端 provider 清单缓存: "id|url" -> {at,data,inflight}
   browserStatus: null,      // 浏览器工具运行时状态（设置页「行为」分区）
   browserJobKind: null,     // 最近一次任务: playwright | chromium | uninstall（决定完成提示）
 };
@@ -1342,7 +1346,7 @@ $("dir-path-input").addEventListener("keydown", ev => {
 $("dir-pick").onclick = () => {
   if (!dirBrowsePath) return;
   addProject(dirBrowsePath);
-  if (state.draft) {   // 从欢迎页打开: 选中的目录同时作为草稿的工作区
+  if (state.draft && !state.draftRemote) {   // 从欢迎页打开: 选中的目录同时作为草稿的工作区
     state.draftDir = dirBrowsePath;
     showEmptyState();
   }
@@ -1381,7 +1385,10 @@ $("doc-more").onclick = ev => {
     if (title && title !== window.displayTitle(cur)) window.renameSession(state.sessionId, title);
   });
   mkOpt(window.PIN_SMALL_SVG, cur.pinned ? "sidebar.087" : "sidebar.086", () => window.togglePin(cur));
-  mkOpt(window.ARCHIVE_BOX_SVG, "sidebar.083", () => window.setSessionArchived(cur.id, true));
+  // 远端会话不提供归档入口
+  if (!cur.remote) {
+    mkOpt(window.ARCHIVE_BOX_SVG, "sidebar.083", () => window.setSessionArchived(cur.id, true));
+  }
 };
 
 /* ============================================================
@@ -1492,6 +1499,8 @@ async function selectSession(id) {
   state.draft = false;
   state.draftMode = null;       // 草稿态预选的模式/计划作废: 不带到别的会话
   state.draftPlan = null;
+  state.draftRemote = null;     // 远端草稿目标作废: 会话切换即离开草稿
+  state.draftRemoteModel = null;
   state.sessionId = id;
   localStorage.setItem("xc-cur-session", id);   // 桌宠悬浮窗直连 WS 回退时用
   if (window.ctxSwitchSession) window.ctxSwitchSession(id);   // 上下文容量读数切到该会话
@@ -1534,10 +1543,8 @@ async function selectSession(id) {
       : (s && s.plan_active) || gd.permissionPlan || false;
     modeDd.setValue(mkModeValue(base, plan));
     thinkDd.setValue(run.thinkingLevel || (s && s.thinking_level) || gd.thinkingLevel || "medium");
-    const mKey = run.modelKey
-      || (s && s.model_provider && s.model_id ? s.model_provider + "|" + s.model_id : null)
-      || gd.modelKey;
-    if (mKey) modelDd.setValue(mKey);
+    // 模型下拉与会话所属实例匹配: 本地用本地 providers, 远端用远端清单
+    applyModelDropdownForSession(s);
   }
   syncThinkingIndicator();   // 切会话必须重算: 转圈只属于"正在等待输出的那个会话"
   renderConn();
@@ -1594,8 +1601,10 @@ function renderDraftChrome() {
     sug.innerHTML = "";
     return;
   }
-  dock.innerHTML = "<button class='ws-chip' id='ws-chip'></button>";
+  dock.innerHTML = "<button class='ws-chip' id='ws-chip'></button>"
+    + (state.draftRemote ? "<button class='ws-chip remote' id='draft-remote-chip'></button>" : "");
   renderWsChip();
+  renderDraftRemoteChip();
   renderSugChips();
 }
 
@@ -1622,6 +1631,27 @@ const WS_CHEV = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" str
 function renderWsChip() {
   const chip = $("ws-chip");
   if (!chip) return;
+  /* 远端草稿: 工作目录必须在远端机器上, 禁止选本机目录。
+   * 从远端项目组"+"进入时 draftDir 是远端路径 -> 只读展示目录名;
+   * 从远端实例分组"+"进入时无目录 -> 隐藏目录 chip, 由远端校验/默认。 */
+  if (state.draft && state.draftRemote) {
+    chip.style.display = "";
+    if (state.draftDir) {
+      chip.classList.add("on", "remote-locked");
+      chip.innerHTML = FOLDER_SVG + "<span class='ws-name'></span>";
+      chip.querySelector(".ws-name").textContent = projectDisplayName(state.draftDir);
+      chip.title = state.draftDir;
+      chip.onclick = ev => ev.stopPropagation();
+    } else {
+      chip.classList.remove("on", "remote-locked");
+      chip.style.display = "none";
+      chip.onclick = null;
+      chip.title = "";
+    }
+    return;
+  }
+  chip.style.display = "";
+  chip.classList.remove("remote-locked");
   if (state.draftDir) {
     chip.classList.add("on");
     chip.innerHTML = FOLDER_SVG + "<span class='ws-name'></span>" +
@@ -1642,6 +1672,26 @@ function renderWsChip() {
   chip.onclick = ev => { ev.stopPropagation(); openWsPop(chip); };
 }
 
+/* 远端草稿目标 chip: 显示将在哪个实例上建任务; 点击退回本地草稿 */
+const REMOTE_DRAFT_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
+function renderDraftRemoteChip() {
+  const chip = $("draft-remote-chip");
+  if (!chip) return;
+  if (!state.draft || !state.draftRemote) { chip.remove(); return; }
+  const meta = (state.remoteInstances || []).find(m => m.id === state.draftRemote);
+  chip.innerHTML = REMOTE_DRAFT_SVG + "<span class='ws-name'></span>"
+    + "<span class='ws-x'>×</span>";
+  chip.querySelector(".ws-name").textContent = (meta && meta.name) || state.draftRemote;
+  chip.title = (meta && meta.url) || state.draftRemote;
+  chip.onclick = ev => {
+    ev.stopPropagation();
+    state.draftRemote = null;
+    state.draftRemoteModel = null;
+    renderDraftChrome();
+    modelDd.setItems(modelItems(), state.globalDefaults.modelKey || undefined);
+  };
+}
+
 function knownWorkspaces() {
   const set = new Set(state.customProjects);
   for (const s of state.sessions) if (s.workdir) set.add(s.workdir);
@@ -1649,6 +1699,7 @@ function knownWorkspaces() {
 }
 
 function openWsPop(anchor) {
+  if (state.draft && state.draftRemote) return;   // 远端草稿禁止选本机目录
   closeWsPop();
   const known = knownWorkspaces();
   const pop = document.createElement("div");
@@ -1734,6 +1785,8 @@ document.addEventListener("click", ev => {
 function startDraft(draftDir = null) {
   saveCurrentInput();          // 离开原会话: 保存其未发送输入
   state.draft = true;
+  state.draftRemote = null;    // 本地"新建"不落实例; 远端入口用 startRemoteDraft
+  state.draftRemoteModel = null;
   state.sessionId = null;
   if (window.ctxSwitchSession) window.ctxSwitchSession(null);   // 草稿态: 无读数, 环形按钮隐藏
   state.draftDir = draftDir;   // 侧栏项目行 + 进入: 首条消息据此把会话归入该项目
@@ -1763,10 +1816,37 @@ function startDraft(draftDir = null) {
       ? mkModeValue(state.draftMode || "prompt", !!state.draftPlan)
       : mkModeValue(gd.permissionMode, !!gd.permissionPlan));
     thinkDd.setValue(gd.thinkingLevel || "medium");
-    if (gd.modelKey) modelDd.setValue(gd.modelKey);
+    modelDd.setItems(modelItems(), gd.modelKey || undefined);
   }
   restoreCurrentInput();       // 恢复草稿态自己的输入
   $("input").focus();
+}
+
+/* 远端"新建任务": 草稿态带上目标实例, 首条消息经 POST /api/sessions
+ * {instance_id} 在远端建会话, 之后一切与远端会话同链路（WS 中继）。
+ * 模型下拉此刻就切到远端清单, 预选远端 active——本地模型对远端无意义。 */
+function startRemoteDraft(instanceId, workdir) {
+  startDraft(workdir || null);
+  const meta = (state.remoteInstances || []).find(m => m.id === instanceId);
+  if (!meta) return;
+  state.draftRemote = instanceId;
+  renderDraftChrome();
+  const cached = cachedRemoteProviderConfig(instanceId);
+  if (cached) setDraftRemoteModelItems(cached.data);
+  loadRemoteProviders(instanceId).then(cfg => {
+    if (cfg && state.draft && state.draftRemote === instanceId) {
+      setDraftRemoteModelItems(cfg);
+    }
+  });
+}
+function setDraftRemoteModelItems(cfg) {
+  if (!cfg) return;
+  const items = modelItems(cfg);
+  const act = cfg.active && cfg.active.provider && cfg.active.model
+    ? cfg.active.provider + "|" + cfg.active.model : null;
+  const desired = act && items.some(i => i.value === act) ? act
+    : ((items.find(i => i.value) || {}).value || null);
+  if (state.draft && state.draftRemote) modelDd.setItems(items, desired);
 }
 
 /* 历史消息回放: role + blocks（text / tool_use / tool_result） */
@@ -2190,6 +2270,8 @@ const modelDd = makeDropdown($("sel-model"), {
     if (run) {
       run.modelKey = v;
       sendWs({ type: "set_model", provider_id, model_id });
+    } else if (state.draft && state.draftRemote) {
+      state.draftRemoteModel = v;   // 远端草稿: WS 首条消息前下发, 绝不写本地全局默认
     } else {
       saveSettings({ provider_id, model_id });
     }
@@ -2315,9 +2397,10 @@ function applyIconEverywhere(src) {
 }
 
 /* ---------- 模型供应商配置: 渲染 / 编辑 / 保存 ---------- */
-function modelItems() {
+function modelItems(cfg) {
+  const source = cfg || state.providerCfg;
   const items = [];
-  for (const p of (state.providerCfg?.providers || [])) {
+  for (const p of (source?.providers || [])) {
     if (p.enabled === false) continue;
     const ms = p.models || [];
     if (!ms.length) continue;
@@ -2333,7 +2416,118 @@ function modelItems() {
   }
   return items;
 }
+const REMOTE_PROVIDERS_TTL = 30000;
+function remoteProviderCacheKey(iid) {
+  const meta = (state.remoteInstances || []).find(m => m.id === iid);
+  return iid + "|" + ((meta && meta.url) || "");
+}
+function cachedRemoteProviderConfig(iid) {
+  if (!iid || !state.remoteProviders) return null;
+  const hit = state.remoteProviders.get(remoteProviderCacheKey(iid));
+  return hit && hit.data ? hit : null;
+}
+async function loadRemoteProviders(iid, { force = false } = {}) {
+  if (!iid) return null;
+  if (!state.remoteProviders) state.remoteProviders = new Map();
+  const key = remoteProviderCacheKey(iid);
+  let entry = state.remoteProviders.get(key);
+  if (entry && entry.data && !force
+      && Date.now() - entry.at < REMOTE_PROVIDERS_TTL) return entry.data;
+  if (entry && entry.inflight) return entry.inflight;
+  entry = entry || { at: 0, data: null, inflight: null };
+  state.remoteProviders.set(key, entry);
+  const req = (async () => {
+    try {
+      const r = await fetch(
+        `/api/remote-instances/${encodeURIComponent(iid)}/providers`);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const data = await r.json();
+      if (!data || !Array.isArray(data.providers)) {
+        throw new Error("bad providers payload");
+      }
+      entry.data = data;
+      entry.at = Date.now();
+      return data;
+    } catch (e) {
+      console.debug("加载远端模型配置失败", iid, e);
+      return entry.data || null;
+    } finally {
+      entry.inflight = null;
+    }
+  })();
+  entry.inflight = req;
+  return req;
+}
+function applyRemoteProvidersToDropdown(s, cfg) {
+  if (!cfg) return;
+  const items = modelItems(cfg);
+  const s2 = state.sessions.find(x => x.id === s.id) || s;
+  const run = state.sessionId === s2.id ? runOf(s2.id) : null;
+  const candidates = [
+    run && run.modelKey,
+    s2.model_provider && s2.model_id
+      ? s2.model_provider + "|" + s2.model_id : null,
+    cfg.active && cfg.active.provider && cfg.active.model
+      ? cfg.active.provider + "|" + cfg.active.model : null,
+    ...items.filter(it => it.value).map(it => it.value),
+  ].filter(Boolean);
+  const desired = candidates.find(k => items.some(it => it.value === k));
+  if (state.sessionId === s2.id) {
+    modelDd.setItems(items, desired || "");
+  }
+}
+function applyModelDropdownForSession(s) {
+  const run = s && state.sessionId === s.id ? runOf(s.id) : null;
+  if (s && s.remote && s.instance_id) {
+    const hit = cachedRemoteProviderConfig(s.instance_id);
+    if (hit) {
+      applyRemoteProvidersToDropdown(s, hit.data);
+      loadRemoteProviders(s.instance_id).then(data => {
+        if (data && state.sessionId === s.id) {
+          applyRemoteProvidersToDropdown(s, data);
+        }
+      });
+    } else {
+      // 首次选中远端会话: 不展示本地模型(避免误选), 仅保留当前值占位,
+      // 拉到远端清单后立即渲染远端模型
+      const mKey = (run && run.modelKey)
+        || (s.model_provider && s.model_id
+            ? s.model_provider + "|" + s.model_id : null)
+        || state.globalDefaults.modelKey;
+      modelDd.setItems([], mKey || undefined);
+      loadRemoteProviders(s.instance_id).then(data => {
+        if (data && state.sessionId === s.id) {
+          applyRemoteProvidersToDropdown(s, data);
+        }
+      });
+    }
+    return;
+  }
+  const mKey = (run && run.modelKey)
+    || (s && s.model_provider && s.model_id
+        ? s.model_provider + "|" + s.model_id : null)
+    || state.globalDefaults.modelKey;
+  modelDd.setItems(modelItems(), mKey || undefined);
+}
 function syncModelDropdown(pid, mid) {
+  if (state.draft && state.draftRemote) {
+    const iid = state.draftRemote;
+    const cached = cachedRemoteProviderConfig(iid);
+    if (cached) setDraftRemoteModelItems(cached.data);
+    loadRemoteProviders(iid).then(cfg => {
+      if (cfg && state.draft && state.draftRemote === iid) {
+        setDraftRemoteModelItems(cfg);
+      }
+    });
+    return;
+  }
+  if (state.sessionId && !state.draft) {
+    const s = state.sessions.find(x => x.id === state.sessionId);
+    if (s && s.remote && s.instance_id) {
+      applyModelDropdownForSession(s);
+      return;
+    }
+  }
   modelDd.setItems(modelItems(), pid && mid ? pid + "|" + mid : undefined);
 }
 async function loadProviders() {
@@ -3579,9 +3773,13 @@ async function persistProviders() {
     // 铺在界面上（用户看到的"乱码"）。按会话显示链回填第一个仍存在的键,
     // 全部失效才走 loadSettings（同步全局 active）; active 也可能刚被改名,
     // 最后兜底选列表第一项——任何路径都不留裸键。
+    const activeSess = state.sessionId
+      ? state.sessions.find(x => x.id === state.sessionId) : null;
+    const activeRemote = !!(state.draft && state.draftRemote)
+      || !!(activeSess && activeSess.remote && activeSess.instance_id);
     const cur = modelDd.getValue();
-    modelDd.setItems(modelItems(), cur);
-    if (cur && !modelItems().some(i => i.value === cur)) {
+    if (!activeRemote) modelDd.setItems(modelItems(), cur);
+    if (!activeRemote && cur && !modelItems().some(i => i.value === cur)) {
       const run = curRun();
       const s = state.sessions.find(x => x.id === state.sessionId);
       const gd = state.globalDefaults;

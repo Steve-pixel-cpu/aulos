@@ -3067,14 +3067,19 @@ async function sendCurrent() {
   let sid = state.sessionId;
   let firstWorkdir = "";
   let draftMode = null, draftPlan = null;
+  let draftRemote = null, draftRemoteModel = null;
   if (wasDraft) {
     firstWorkdir = state.draftDir || "";
     draftMode = state.draftMode;
     draftPlan = state.draftPlan;
+    draftRemote = state.draftRemote;         // 远端目标: 远程分组"+"进入的草稿
+    draftRemoteModel = state.draftRemoteModel;
     state.draft = false;         // 同步收编: POST 期间切走/再开新草稿都不会与本流程交错(防双开)
     state.draftDir = null;       // 已转正: 预选项目用完即清
     state.draftMode = null;
     state.draftPlan = null;
+    state.draftRemote = null;
+    state.draftRemoteModel = null;
   }
   const run = curRun();
   const busy = !!(run && run.busy);
@@ -3085,15 +3090,36 @@ async function sendCurrent() {
       const r = await fetch("/api/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workdir: firstWorkdir }),   // 创建即绑定项目, 列表立刻归组
+        // instance_id = 远端新建: 服务端透传远端 POST 并回命名空间 id
+        body: JSON.stringify({ workdir: firstWorkdir, instance_id: draftRemote || undefined }),
       });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      sid = (await r.json()).id;
+      if (!r.ok) {
+        let detail = "";
+        try { detail = (await r.json()).detail || ""; } catch {}
+        throw new Error(detail || ("HTTP " + r.status));
+      }
+      const created = await r.json();
+      sid = created.id;
+      const createdWd = created.workdir || firstWorkdir || null;
+      if (draftRemote) {
+        // 乐观入库: 远端列表缓存已由服务端同步注入, 但侧栏不必等下一次
+        // loadSessions——现在就让"新任务"出现在远程分组里
+        const meta = (state.remoteInstances || []).find(m => m.id === draftRemote) || {};
+        const rawSid = sid.split(":").slice(2).join(":");
+        state.sessions.unshift({
+          id: sid, remote: true, instance_id: draftRemote,
+          instance_name: meta.name || "", remote_id: rawSid,
+          title: "", mtime: Date.now() / 1000, message_count: 0,
+          workdir: createdWd, pinned: false, archived: false,
+        });
+      }
     } catch (e) {
       state.draft = true;          // 输入框内容没动过, 用户可直接重试
       state.draftDir = firstWorkdir || null;
       state.draftMode = draftMode;
       state.draftPlan = draftPlan;
+      state.draftRemote = draftRemote;
+      state.draftRemoteModel = draftRemoteModel;
       toast(t("ws_handlers.116") + e.message);
       return;
     }
@@ -3197,6 +3223,12 @@ async function sendCurrent() {
     myRun.permissionMode = mkModeValue(base, plan);
     myRun.planActive = plan;
     sendWs({ type: "set_permission_mode", mode: base, plan }, sid);
+  }
+  // 远端草稿预选的模型: 同样先于首条消息切换（远端校验 provider/model）
+  if (draftRemoteModel) {
+    const [rp, rm] = draftRemoteModel.split("|");
+    myRun.modelKey = draftRemoteModel;
+    sendWs({ type: "set_model", provider_id: rp, model_id: rm }, sid);
   }
   sendWs({ type: "user", text, attachments, workdir: firstWorkdir, qid }, sid);
 }

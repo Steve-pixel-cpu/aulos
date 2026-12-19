@@ -5540,3 +5540,109 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
     padding: 0 8px 0 10px;
     background: var(--bg);
   }
+
+/* 远程实例联邦: 健康状态点 (neutral/ok/err 语义色, 不引入强调色) */
+.remote-dot {
+  flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--text-3); opacity: .6;
+}
+.remote-dot.healthy { background: var(--ok); opacity: 1; }
+.remote-dot.unauthorized,
+.remote-dot.unreachable { background: var(--err); opacity: 1; }
+
+/* 侧栏远程实例分组头 + 条目 */
+.remote-group-head { gap: 7px; }
+.remote-group-head .remote-group-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-item { opacity: .96; }
+
+/* 设置页「远程实例」: 与主设置页同一套卡片语言(连续行归入一张
+   .set-card 风格的圆角容器, 行间细分隔线; 状态用 MCP 徽标同款胶囊) */
+.remote-list {
+  display: flex; flex-direction: column;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); overflow: hidden;
+}
+.remote-list:empty { display: none; }
+.remote-empty {
+  margin: 0; padding: 30px 20px; text-align: center;
+  border: 1px dashed var(--border-strong); border-radius: 10px;
+  color: var(--text-3); background: none;
+}
+.remote-item-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 16px; min-width: 0;
+}
+.remote-item-row + .remote-item-row { border-top: 1px solid var(--border); }
+.remote-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.remote-item-name {
+  font-size: calc(13.5px * var(--fs-ui)); font-weight: 500; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.remote-item-url {
+  font-size: calc(11.5px * var(--fs-ui)); color: var(--text-3);
+  font-family: var(--font-mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 健康状态: MCP 连接徽标同款软底胶囊, 不再裸文字 */
+.remote-item-status {
+  flex: none; font-size: calc(11.5px * var(--fs-ui));
+  padding: 3px 9px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text-3);
+  white-space: nowrap;
+}
+.remote-item-status.ok { background: var(--ok-soft); color: var(--ok); }
+.remote-item-status.bad { background: var(--err-soft); color: var(--err); }
+.remote-item-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+/* 行内操作: 参考侧栏条目动作——裸文字钮, 悬停浅底; 危险操作悬停变红 */
+.remote-act {
+  padding: 5px 9px; border: 1px solid transparent; border-radius: 7px;
+  background: none; color: var(--text-2);
+  font-size: calc(12px * var(--fs-ui)); font-weight: 500;
+  font-family: inherit; cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.remote-act:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.remote-act:disabled { opacity: .5; cursor: default; }
+.remote-act.danger:hover:not(:disabled) { background: var(--err-soft); color: var(--err); }
+.remote-add-btn { align-self: flex-start; }
+.remote-editor { display: flex; flex-direction: column; gap: 12px; }
+/* 编辑表单: 标签固定列宽, 与主设置页“左说明右控件”的行节奏一致 */
+.remote-editor .set-card > .set-row { gap: 12px; }
+.remote-editor .set-name { flex: 0 0 96px; color: var(--text-2); }
+@media (max-width: 560px) {
+  .remote-item-row { flex-wrap: wrap; }
+  .remote-item-actions { width: 100%; justify-content: flex-end; }
+  .remote-editor .set-card > .set-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .remote-editor .set-name { flex: none; }
+}
+
+/* 远端条目实例徽标 + 远程分组"+"新建任务 + 远端草稿目标 chip */
+.s-inst { color: var(--text-3); }
+.remote-group-head .remote-group-add { margin-right: 2px; }
+.ws-chip.remote { color: var(--accent); }
+.ws-chip.remote .ws-x { color: var(--text-3); }
+
+/* 远程会话标识: 侧栏条目小图标 + 顶栏实例标签(中性色, 不抢强调色) */
+.s-remote-ico { flex: none; display: inline-flex; color: var(--text-3);
+  opacity: .8; margin-right: 4px; }
+#doc-remote-tag { display: inline-flex; align-items: center; gap: 4px;
+  margin-left: 8px; padding: 2px 9px; border: 1px solid var(--border-strong);
+  border-radius: 999px; color: var(--text-3);
+  font-size: calc(11px * var(--fs-ui)); white-space: nowrap; }
+#doc-remote-tag svg { flex: none; }
+
+/* 项目组头远程标识: 远端项目组带图标 + 实例名徽标(与本地组严格分开) */
+.project-item .p-remote { flex: none; display: inline-flex; align-items: center; gap: 3px;
+  color: var(--text-3); font-size: calc(11px * var(--fs-ui)); white-space: nowrap; }
+.project-item .p-remote svg { flex: none; }
+.project-item .p-remote.all { padding: 1px 7px; border: 1px solid var(--border-strong);
+  border-radius: 999px; }
+.project-item .p-remote .p-inst { max-width: 96px; overflow: hidden;
+  text-overflow: ellipsis; }
+
+/* 远端草稿的目录 chip: 只展示远端项目目录, 不可点击改选本机目录 */
+.ws-chip.remote-locked { cursor: default; }
+.ws-chip.remote-locked:hover { border-color: var(--border-strong); color: var(--text); }

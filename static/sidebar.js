@@ -86,6 +86,7 @@ async function loadSessions() {
     const data = await r.json();
     if (seq < loadSessionsWritten) return;   // 已有更新的响应写过: 丢弃旧响应
     state.sessions = data.sessions;
+    state.remoteInstances = Array.isArray(data.remote_instances) ? data.remote_instances : [];
     loadSessionsWritten = seq;
     // 会话列表同源回填: 顶栏工作区胶囊读 run.currentWorkdir, 而它只在
     // 首次切入会话时从 /messages 填充一次——发送首条消息落盘 workdir、
@@ -106,6 +107,17 @@ const UNARCHIVE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="non
 const MORE_SMALL_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 const PIN_SMALL_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></svg>';
 const CLOSE_SMALL_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const REMOTE_SESS_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
+
+/* 远端条目标识: 侧栏小图标(data-tip 实例名) + 顶栏标题旁的实例标签。
+ * 项目组内另有实例名徽标, 分组内组头已带实例名——图标让"这是远程会话"
+ * 在任何视图(时间/项目/归档/搜索)都一眼可辨。 */
+function applyRemoteMarker(item, s) {
+  const mk = item.querySelector(".s-remote-ico");
+  if (!mk) return;
+  const name = s.instance_name || "";
+  mk.dataset.tip = name ? t("sidebar.099", { p0: name }) : t("sidebar.100");
+}
 
 /* 归档/恢复: POST 后原地更新 state 并重绘（失败 toast, 不动列表） */
 async function setSessionArchived(id, archived) {
@@ -228,7 +240,9 @@ async function renameSession(id, title) {
 /* 通用行内编辑框已移除: 改名统一走 promptDialog 弹窗(侧栏 … 菜单 +
  * 顶栏标题点击), 空间充足不折叠 */
 
-function makeSessionItem(s) {
+function makeSessionItem(s, opts) {
+  // 项目组/实例分组已在组头标明远程归属时, 条目传 noRemoteMark 省掉重复标识
+  const markRemote = !!(s.remote && !(opts && opts.noRemoteMark));
   const item = document.createElement("div");
   const unnamed = s.title === t("sidebar.029");
   item.className = "session-item"
@@ -242,14 +256,18 @@ function makeSessionItem(s) {
     + '<span class="s-unread"></span>'
     + '<span class="s-pinned-ico">' + PIN_SMALL_SVG + '</span>'
     + t("sidebar.030")
-    + '<span class="title"></span><span class="meta"></span>'
+    + '<span class="title"></span>'
+    + (markRemote ? '<span class="s-remote-ico">' + REMOTE_SESS_SVG + '</span>' : '')
+    + '<span class="meta"></span>'
     + '<div class="s-snippet"></div>'
     + (archivedView ? "" :
         '<button class="s-pin" data-tip="' + (s.pinned ? t("sidebar.087") : t("sidebar.086")) + '">' + PIN_SMALL_SVG + '</button>'
-        + '<button class="s-arc" data-tip="' + t("sidebar.083") + '">' + ARCHIVE_BOX_SVG + '</button>');
+        // 远端会话不支持归档: 行内不渲染归档按钮
+        + (s.remote ? "" : '<button class="s-arc" data-tip="' + t("sidebar.083") + '">' + ARCHIVE_BOX_SVG + '</button>'));
   item.querySelector(".title").textContent = displayTitle(s);
+  if (markRemote) applyRemoteMarker(item, s);
   if (s.pinned) item.classList.add("pinned");
-  item.querySelector(".meta").textContent = relativeTime(s.id);
+  item.querySelector(".meta").textContent = relativeTime(s.remote_id || s.id);
   // 全文命中摘录: 标题也命中时同样展示（"正文"前缀区分命中来源）。
   // 高亮用大小写不敏感正则逐段 append 文本节点/mark 节点——不用
   // innerHTML 拼接, 工具输出里的 HTML 片段不会被当标记解析
@@ -396,7 +414,13 @@ function renderSessionList() {
     [...state.projectOrder],
     $("search-input").value || "", state.fulltext && state.fulltext.hits || null,
     state.sessions.map(s => [s.id, s.mtime, s.title, s.pinned, s.archived,
-                             s.workdir, s.message_count, !!s.remote])]);
+                             s.workdir, s.message_count, !!s.remote,
+                             s.instance_id || "", s.instance_name || ""]),
+    (state.remoteInstances || []).map(m => [m.id, m.name, m.health && m.health.state || "unknown"]),
+    // 折叠/展开进度也属于渲染输入: 「显示更多」与项目/任务折叠只改这些
+    // 状态, 不纳入签名会被早退吞掉, 点按钮看起来毫无反应
+    state.pinnedReveal, state.tasksReveal, !!state.collapsedTasks,
+    [...state.projectReveal], [...state.collapsedProjects]]);
   if (sig === renderSessionList._lastSig) return;
   renderSessionList._lastSig = sig;
   const booting = !list.dataset.booted;   // 首次渲染播一次入场动画
@@ -461,7 +485,11 @@ function renderSessionList() {
     const activeIdx = pinned.findIndex(s => s.id === state.sessionId);
     const forceAll = !!q || activeIdx >= reveal;
     const visible = forceAll ? pinned.length : reveal;
-    for (const s of pinned.slice(0, visible)) list.appendChild(makeSessionItem(s));
+    for (const s of pinned.slice(0, visible)) {
+      const it = makeSessionItem(s);
+      attachRemoteBadge(it, s);
+      list.appendChild(it);
+    }
     if (!forceAll && pinned.length > SIDEBAR_REVEAL_STEP) {
       const extra = pinned.length - visible;
       list.appendChild(makeShowMoreRow(extra, false, () => {
@@ -530,7 +558,7 @@ function renderSessionList() {
     more.onclick = ev => {
       ev.stopPropagation();
       if (more._pop) { more._pop.close(); more._pop = null; return; }   // 再点 = 关
-      const n = state.sessions.filter(s => s.archived).length;
+      const n = state.sessions.filter(s => !s.remote && s.archived).length;
       const pop = anchoredPop(more, "dd-pop");
       more._pop = pop;
       const origClose = pop.close;
@@ -562,7 +590,7 @@ function renderSessionList() {
       return;
     }
     const sortMode = archiveSortMode();
-    const sorted = [...sessions].sort((a, b) => sortMode === "updated"
+    const sorted = [...localSessions].sort((a, b) => sortMode === "updated"
       ? (b.mtime || 0) - (a.mtime || 0) || b.id.localeCompare(a.id)
       : b.id.localeCompare(a.id));
     for (const s of sorted) {
@@ -580,7 +608,8 @@ function renderSessionList() {
     }
     // 置顶会话独立成块: 集中提到列表顶部「已置顶」区块,
     // 不再参与时间分组（与项目/任务视图口径一致）
-    renderPinnedBlock(localSessions);
+    // 已置顶块本地/远端统一: 远端置顶会话也提到顶部, 不再沉底/消失
+    renderPinnedBlock(sessions);
     const rest = localSessions.filter(s => !s.pinned);
     // 会话按时间倒序，分组标签自然按 今天→更早 顺序出现
     let bucket = -1;
@@ -589,14 +618,16 @@ function renderSessionList() {
       if (b !== bucket) { bucket = b; addLabel(BUCKET_LABELS()[b]); }
       list.appendChild(makeSessionItem(s));
     }
-    renderRemoteBlock(remoteHits);
+    // 置顶已在「已置顶」块展示: 远程分组只放未置顶, 避免重复
+    renderRemoteBlock(remoteHits.filter(s => !s.pinned));
     return;
   }
 
   /* ---- 项目视图: 置顶块 + 可折叠项目组 + 任务(未选择文件夹的会话) ---- */
   /* 置顶会话先上提到顶部「已置顶」区块（项目/任务/分组三种口径一致）,
    * 再渲染项目组与任务区——它们内部不再出现置顶会话 */
-  renderPinnedBlock(localSessions);
+  // 已置顶块本地/远端统一: 远端置顶会话提到顶部(带远程图标+实例徽标)
+  renderPinnedBlock(sessions);
 
   const headRow = document.createElement("div");
   headRow.className = "list-label-row";
@@ -620,7 +651,7 @@ function renderSessionList() {
   headRow.appendChild(addBtn);
   list.appendChild(headRow);
 
-  if (!localSessions.length && (q || !state.customProjects.length)) {
+  if (!sessions.length && (q || !state.customProjects.length)) {
     const e = document.createElement("div");
     e.className = "list-empty";
     e.textContent = q ? t("sidebar.059") : t("sidebar.060");
@@ -630,57 +661,96 @@ function renderSessionList() {
   // 项目目录 = 会话的 workdir ∪ 手动添加的项目。置顶会话已上提到「已置顶」
   // 区块, 不进组内列表——但项目组本身保留: 唯一会话被置顶时项目显示
   // 「暂无任务」而不是整行消失（取消置顶后会话即回到组内）。
-  const groups = new Map();   // wd → 组内可见(非置顶)会话
-  const groupLatest = new Map();   // wd → 组内最新会话 id(含置顶, 供组间排序)
-  for (const s of localSessions) {   // localSessions 按新→旧, 首见即该组最新
+  /* 项目组严格区分本地/远端: 本地组 key = workdir; 远端组 key =
+   * remote:<instance_id>:<workdir>。本地与远端即使 workdir 字符串相同也分成
+   * 两个独立项目组, 永不混排。远端组在组头带实例徽标, 组内条目不再逐条挂标识。 */
+  const groups = new Map();       // groupKey → { key, wd, iid, instName, items }
+  const groupLatest = new Map();  // groupKey → { mt, id } 最新会话(含置顶, 供排序)
+  for (const s of sessions) {
     if (!s.workdir) continue;
-    if (!groups.has(s.workdir)) groups.set(s.workdir, []);
-    if (!groupLatest.has(s.workdir)) groupLatest.set(s.workdir, s.id);
-    if (!s.pinned) groups.get(s.workdir).push(s);
+    const iid = s.remote ? (s.instance_id || "") : null;
+    const key = s.remote ? "remote:" + iid + ":" + s.workdir : s.workdir;
+    if (!groups.has(key)) {
+      groups.set(key, { key, wd: s.workdir, iid,
+        instName: s.remote ? (s.instance_name || "") : "", items: [] });
+    }
+    const mt = s.mtime || 0;
+    const cur = groupLatest.get(key);
+    if (!cur || mt > cur.mt || (mt === cur.mt && s.id > cur.id)) {
+      groupLatest.set(key, { mt, id: s.id });
+    }
+    if (!s.pinned) groups.get(key).items.push(s);
   }
   for (const wd of state.customProjects) {
-    if (!groups.has(wd)) groups.set(wd, []);
+    if (!groups.has(wd)) {
+      groups.set(wd, { key: wd, wd, iid: null, instName: "", items: [] });
+    }
   }
-  const named = [...groups.entries()];
+  const named = [...groups.values()];
   /* 组间排序: 手动拖过的项目按 projectOrder 排最前, 其余按最新会话倒序兜底
    * （Array.sort 稳定, 两段各自口径互不干扰）。最新口径含置顶会话——
    * 唯一会话被置顶的项目不会因组内清空而掉到列表底部 */
-  const rankOf = wd => {
-    const i = state.projectOrder.indexOf(wd);
+  const rankOf = key => {
+    const i = state.projectOrder.indexOf(key);
     return i < 0 ? Number.MAX_SAFE_INTEGER : i;
   };
-  named.sort((a, b) => rankOf(a[0]) - rankOf(b[0])
-    || (groupLatest.get(b[0]) ?? "").localeCompare(groupLatest.get(a[0]) ?? ""));
-  renderedProjectOrder = named.map(([wd]) => wd);   // 拖拽换位时的当前组序快照
+  named.sort((a, b) => rankOf(a.key) - rankOf(b.key)
+    || ((groupLatest.get(b.key) || {}).mt || 0) - ((groupLatest.get(a.key) || {}).mt || 0)
+    || ((groupLatest.get(b.key) || {}).id || "").localeCompare(
+         (groupLatest.get(a.key) || {}).id || ""));
+  renderedProjectOrder = named.map(g => g.key);   // 拖拽换位时的当前组序快照
+  const instNames = new Map((state.remoteInstances || []).map(m => [m.id, m.name]));
   const chev = '<svg class="p-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
-  for (const [wd, items] of named) {
-    const collapsed = state.collapsedProjects.has(wd) && !q;   // 搜索时强制展开
+  for (const g of named) {
+    const { key, wd, iid, items } = g;
+    const remoteGroup = !!iid;
+    const collapsed = state.collapsedProjects.has(key) && !q;   // 搜索时强制展开
     const header = document.createElement("div");
-    header.className = "project-item" + (collapsed ? " collapsed" : "") + (!items.length ? " is-empty" : "");
+    header.className = "project-item" + (remoteGroup ? " remote-project" : "")
+      + (collapsed ? " collapsed" : "") + (!items.length ? " is-empty" : "");
     header.innerHTML = FOLDER_SVG + '<span class="p-name"></span>'
       + '<span class="p-count"></span>'
       + t("sidebar.061") + PLUS_SMALL_SVG + '</button>'
-      + t("sidebar.062") + TRASH_SMALL_SVG + '</button>'
+      + (remoteGroup ? "" : t("sidebar.062") + TRASH_SMALL_SVG + '</button>')
       + chev;
     header.querySelector(".p-name").textContent = projectDisplayName(wd);
     header.querySelector(".p-count").textContent = items.length ? String(items.length) : "";
+    if (remoteGroup) {
+      /* 远程标识挂在项目头上: 图标 + 实例名徽标 */
+      const nm = instNames.get(iid) || g.instName || t("sidebar.100");
+      const pRemote = document.createElement("span");
+      pRemote.className = "p-remote all";
+      pRemote.innerHTML = REMOTE_SESS_SVG + '<span class="p-inst"></span>';
+      pRemote.querySelector(".p-inst").textContent = nm;
+      pRemote.dataset.tip = t("sidebar.099", { p0: nm });
+      header.querySelector(".p-name").after(pRemote);
+    }
     header.querySelector(".p-add").onclick = ev => {
       ev.stopPropagation();   // 别触发折叠/展开
+      // 远端项目组: "+" 落到该实例并带上远端 workdir; 本地组照旧本地
+      if (remoteGroup && typeof window.startRemoteDraft === "function") {
+        window.startRemoteDraft(iid, wd);
+        return;
+      }
       startDraft(wd);
     };
-    header.querySelector(".p-del").onclick = ev => {
-      ev.stopPropagation();   // 别触发折叠/展开
-      removeProject(wd, items.length);
-    };
-    header.onclick = () => toggleProject(wd);
+    const pDel = header.querySelector(".p-del");
+    if (pDel) {
+      pDel.onclick = ev => {
+        ev.stopPropagation();   // 别触发折叠/展开
+        removeProject(wd, items.length);
+      };
+    }
+    header.onclick = () => toggleProject(key);
     header.dataset.wd = wd;   // 组头身份标记（搜索态也设, 供测试/排查定位）
+    if (remoteGroup) header.dataset.instanceId = iid;   // 同 workdir 本地/远端组区分
     /* 拖动排序: 搜索态禁用（过滤后的列表换位语义不明确） */
     if (!q) {
       header.draggable = true;
       header.addEventListener("dragstart", ev => {
-        projectDragFrom = wd;
+        projectDragFrom = key;
         header.classList.add("dragging");
-        if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", wd); }
+        if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", key); }
       });
       header.addEventListener("dragend", () => {
         projectDragFrom = null;
@@ -688,7 +758,7 @@ function renderSessionList() {
         clearDropMarks();
       });
       header.addEventListener("dragover", ev => {
-        if (!projectDragFrom || projectDragFrom === wd) return;
+        if (!projectDragFrom || projectDragFrom === key) return;
         ev.preventDefault();
         if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
         const rect = header.getBoundingClientRect();
@@ -702,10 +772,10 @@ function renderSessionList() {
       header.addEventListener("drop", ev => {
         ev.preventDefault();
         clearDropMarks();
-        if (!projectDragFrom || projectDragFrom === wd) return;
+        if (!projectDragFrom || projectDragFrom === key) return;
         const rect = header.getBoundingClientRect();
         const before = ev.clientY < rect.top + rect.height / 2;
-        reorderProjects(projectDragFrom, wd, before);
+        reorderProjects(projectDragFrom, key, before);
       });
     }
     list.appendChild(header);
@@ -715,12 +785,13 @@ function renderSessionList() {
     if (!items.length) continue;
     /* 「显示更多」递进展开: 搜索态/激活会话在可见窗口之外时强制全量,
      * 避免点开的项目里当前对话条目"看不见" */
-    const reveal = revealCount(state.projectReveal.get(wd), items.length);
+    const reveal = revealCount(state.projectReveal.get(key), items.length);
     const activeIdx = items.findIndex(s => s.id === state.sessionId);
     const forceAll = !!q || activeIdx >= reveal;
     const visible = forceAll ? items.length : reveal;
     for (const s of items.slice(0, visible)) {
-      const it = makeSessionItem(s);
+      // 远端项目组已由组头标明实例, 组内条目不再逐条挂图标/实例名
+      const it = makeSessionItem(s, { noRemoteMark: remoteGroup });
       it.classList.add("in-project");
       list.appendChild(it);
     }
@@ -731,13 +802,13 @@ function renderSessionList() {
       const row = makeShowMoreRow(extra, false, () => {
         /* 未全部展开: +5 直到顶满; 已全部展开: 收起重置 */
         const total = items.length;
-        const cur = revealCount(state.projectReveal.get(wd), total);
+        const cur = revealCount(state.projectReveal.get(key), total);
         if (cur < total) {
-          state.projectReveal.set(wd, Math.min(cur + SIDEBAR_REVEAL_STEP, total));
+          state.projectReveal.set(key, Math.min(cur + SIDEBAR_REVEAL_STEP, total));
           localStorage.setItem("xc-project-reveal",
             JSON.stringify([...state.projectReveal]));
         } else {
-          state.projectReveal.delete(wd);
+          state.projectReveal.delete(key);
           localStorage.setItem("xc-project-reveal",
             JSON.stringify([...state.projectReveal]));
         }
@@ -815,43 +886,99 @@ function renderSessionList() {
       }));
     }
   }
-  /* 远程实例分组压轴: 永远在列表最底部, 与本地会话完全隔离
-   * (任务/分组/项目/归档四种视图都调, 内部无远端条目时零输出) */
-  renderRemoteBlock(remoteHits);
+  /* 远程实例分组压轴: 永远在列表最底部。项目视图里只放"没选目录"的
+   * 远端任务（选了目录的已在上面按项目归组）; 其余视图仍全量展示 */
+  renderRemoteBlock(state.sideTab === "project" && !state.archiveView
+    ? remoteHits.filter(s => !s.workdir && !s.pinned)
+    : remoteHits.filter(s => !s.pinned));
 }
 
-/* 远程实例联邦分组: 独立区块(标签「远程实例」+ 折叠 + 条目), 与本地
- * 会话不混排。折叠态持久化 xc-remote-collapsed; 空组(未配联邦/远端
- * 失联/搜索无命中)整块隐藏。条目复用 makeSessionItem(标题/相对时间/
- * 右键菜单照常), 加 .remote-item 供样式区分与测试定位。 */
+/* 远端条目的实例徽标: 同一项目组里混排本地/远端时, 徽标说明这条任务
+ * 属于哪个实例（remote 分组头已带实例名, 组内不再重复挂） */
+function attachRemoteBadge(it, s) {
+  if (!s.remote || !s.instance_name || !it) return;
+  const meta = it.querySelector(".meta");
+  if (!meta) return;
+  const b = document.createElement("span");
+  b.className = "s-inst";
+  b.textContent = " · " + s.instance_name;
+  meta.appendChild(b);
+}
+
+/* 远程实例联邦分组: 按实例独立成块(名称 + 健康状态点 + 折叠 + 条目),
+ * 与本地会话不混排。折叠态按实例持久化 xc-remote-collapsed-<id>; 搜索态
+ * 强制展开; 空组整块隐藏。条目复用 makeSessionItem, 加 .remote-item 供
+ * 样式区分与测试定位。 */
 function renderRemoteBlock(items) {
   if (!items || !items.length) return;
   const list = $("session-list");
-  const collapsed = localStorage.getItem("xc-remote-collapsed") === "1" && !($("search-input").value || "").trim();
-  const row = document.createElement("div");
-  row.className = "list-label-row tappable remote-group-head" + (collapsed ? " collapsed" : "");
-  row.innerHTML = t("sidebar.096")
-    + '<svg class="t-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
-  row.onclick = () => {
-    localStorage.setItem("xc-remote-collapsed", collapsed ? "0" : "1");
-    renderSessionList();
-  };
-  list.appendChild(row);
-  if (collapsed) {
-    const ph = document.createElement("div");
-    ph.className = "task-collapsed-ph";
-    ph.textContent = items.length + t("sidebar.097");
-    ph.onclick = () => {
-      localStorage.setItem("xc-remote-collapsed", "0");
+  const searchQ = ($("search-input").value || "").trim();
+  const metaById = new Map((state.remoteInstances || []).map(m => [m.id, m]));
+  const groups = new Map();
+  for (const s of items) {
+    const iid = s.instance_id || "";
+    if (!groups.has(iid)) groups.set(iid, []);
+    groups.get(iid).push(s);
+  }
+  const order = (state.remoteInstances || []).map(m => m.id).filter(id => groups.has(id));
+  for (const iid of groups.keys()) {
+    if (!order.includes(iid)) order.push(iid);
+  }
+  for (const iid of order) {
+    const arr = groups.get(iid);
+    const meta = metaById.get(iid);
+    const name = (meta && meta.name) || arr[0].instance_name || t("sidebar.096");
+    const healthState = (meta && meta.health && meta.health.state) || "unknown";
+    const collapsedKey = iid ? "xc-remote-collapsed-" + iid : "xc-remote-collapsed";
+    const collapsed = localStorage.getItem(collapsedKey) === "1" && !searchQ;
+    const row = document.createElement("div");
+    row.className = "list-label-row tappable remote-group-head" + (collapsed ? " collapsed" : "");
+    row.dataset.instanceId = iid;
+    const dot = document.createElement("span");
+    dot.className = "remote-dot " + healthState;
+    const label = document.createElement("span");
+    label.className = "remote-group-name";
+    label.textContent = name;
+    row.appendChild(dot);
+    row.appendChild(label);
+    if (iid) {
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "icon-btn remote-group-add";
+      add.dataset.tip = t("sidebar.098");
+      add.innerHTML = PLUS_SMALL_SVG;
+      add.onclick = ev => {
+        ev.stopPropagation();   // 别触发分组折叠
+        if (typeof window.startRemoteDraft === "function") window.startRemoteDraft(iid);
+      };
+      row.appendChild(add);
+    }
+    row.insertAdjacentHTML("beforeend",
+      '<svg class="t-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>');
+    row.onclick = () => {
+      localStorage.setItem(collapsedKey, collapsed ? "0" : "1");
+      renderSessionList._lastSig = "";   // 折叠状态不在 state 里, 强制重绘
       renderSessionList();
     };
-    list.appendChild(ph);
-    return;
-  }
-  for (const s of items) {
-    const it = makeSessionItem(s);
-    it.classList.add("in-tasks", "remote-item");
-    list.appendChild(it);
+    list.appendChild(row);
+    if (collapsed) {
+      const ph = document.createElement("div");
+      ph.className = "task-collapsed-ph";
+      ph.textContent = arr.length + t("sidebar.097");
+      ph.onclick = () => {
+        localStorage.setItem(collapsedKey, "0");
+        renderSessionList._lastSig = "";
+        renderSessionList();
+      };
+      list.appendChild(ph);
+      continue;
+    }
+    for (const s of arr) {
+      // 没选目录的远端任务不在项目组里, 保留条目级远程图标标记
+      const it = makeSessionItem(s);
+      it.classList.add("in-tasks", "remote-item");
+      list.appendChild(it);
+    }
   }
 }
 
@@ -1060,6 +1187,22 @@ function markActiveSession() {
 function refreshDocTitle() {
   const cur = state.sessions.find(s => s.id === state.sessionId);
   $("doc-title").textContent = cur ? displayTitle(cur) : UNTITLED_TITLE();
+  // 远程标识: 当前会话是远端时, 标题后挂实例小标签; 切走即摘
+  let tag = document.getElementById("doc-remote-tag");
+  if (cur && cur.remote) {
+    const name = cur.instance_name || t("sidebar.100");
+    if (!tag) {
+      tag = document.createElement("span");
+      tag.id = "doc-remote-tag";
+      tag.innerHTML = REMOTE_SESS_SVG + '<span class="t"></span>';
+      $("doc-title").after(tag);
+    }
+    tag.querySelector(".t").textContent = name;
+    tag.title = cur.instance_name
+      ? t("sidebar.099", { p0: cur.instance_name }) : t("sidebar.100");
+  } else if (tag) {
+    tag.remove();
+  }
   // "…"菜单钮: 草稿态(无会话)隐藏, 有会话才可操作
   $("doc-more").hidden = !cur;
   refreshWorkdirTag();
