@@ -1499,8 +1499,9 @@ function openSaPanel(agentId, cardRef) {
   body.scrollTop = body.scrollHeight;   // 打开即看最新
 }
 
-function closeSaPanel() {
+function closeSaPanel(opts) {
   const card = _saOpenCard;
+  const agentId = _saOpenAgent;
   _saOpenAgent = null;
   _saOpenCard = null;
   $("pane").classList.remove("sa-open");
@@ -1509,6 +1510,19 @@ function closeSaPanel() {
     card.classList.remove("sa-open-in-panel");
   }
   if (state.sessionId) saRenderTabs(runOf(state.sessionId));
+  // 面板 ✕ = 关面板 + 终止该子代理: 用户点面板右上角 ✕ 的心智是
+  // "停掉它"(20261219 现场: 只收面板, worker 思考流还在跑, 红点仍转,
+  // 再次打开面板还在动)。仅 worker 仍运行时发 cancel; 终态信封回来后
+  // 卡片/胶囊自动收敛。切会话触发的收起(skipCancel)不取消——那只是
+  // 换个地方看, 不是要杀掉它。
+  if (agentId && !(opts && opts.skipCancel) &&
+      card && card.dataset.state === "run") {
+    fetch(`/api/sessions/${state.sessionId}/agents/${agentId}/cancel`,
+          { method: "POST" }).then(r => {
+      if (!r.ok) console.warn("[sa-panel] cancel failed:", r.status,
+                              r.status === 404 ? "— restart needed" : "");
+    }).catch(() => {});
+  }
 }
 
 $("sa-close").onclick = () => closeSaPanel();
@@ -1516,7 +1530,7 @@ $("sa-close").onclick = () => closeSaPanel();
 /* 切会话时同步侧栏: 面板开着 → 先把列搬回原卡片（卡片留在原会话的
  * 消息流里, 事件照常写入）, 面板收起; 切回该会话后用户可再点开。 */
 function syncSaPanelForActiveSession() {
-  if (_saOpenAgent) closeSaPanel();
+  if (_saOpenAgent) closeSaPanel({ skipCancel: true });   // 切会话只收面板, 不杀 worker
 }
 
 /* agent_tool 工具卡 → 子智能体卡片升级: 建 head/body/stream 结构,
@@ -1567,7 +1581,7 @@ function upgradeToSubagentCard(card, agentId, sid) {
   card.classList.add("sa-toggle");
   card.onclick = (ev) => {
     if (ev.target.closest("button, a")) return;   // 不挡卡内交互
-    if (_saOpenAgent === agentId) { closeSaPanel(); return; }
+    if (_saOpenAgent === agentId) { closeSaPanel({ skipCancel: true }); return; }   // 点卡收起: 只收面板不杀 worker
     openSaPanel(agentId);
   };
   // 登记进正确的 run: 实时事件用事件所属会话(sid); 历史回放（分片渲染
