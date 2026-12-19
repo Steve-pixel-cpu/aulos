@@ -1435,9 +1435,13 @@ async function loadSessionHistory(id) {
     }
     pinnedCol = null; pinnedRun = null;
     // 悬空 tool_use 收口: 轮次早已结束的, 结果永远来不了;
-    // 仍在跑的轮次保留"运行中", 等活动流的 tool_result 按 id 配对闭合
+    // 仍在跑的轮次保留"运行中", 等活动流的 tool_result 按 id 配对闭合。
+    // .sa-card(子代理卡)豁免: 运行态由 subagent_done/回放 ok/cancel 管理
+    // ——agent_wait 收尾后 worker 可能还在跑, 回放收口不扫它
+    // (20261219: 回执置 run 后在这里被扫成 stopped, 胶囊永不出现)。
     if (!run.busy) {
-      buf.querySelectorAll('.tool-row[data-state="run"]').forEach(el => setToolState(el, "stopped"));
+      buf.querySelectorAll('.tool-row[data-state="run"]:not(.sa-card)')
+        .forEach(el => setToolState(el, "stopped"));
     }
     collapseFinishedToolGroups(buf);   // 历史回放: 已结束的分组回到默认折叠
     // 一次性换入: 摘掉占位符, 历史整体进真列; 加载中间隙实时追加的
@@ -1455,6 +1459,10 @@ async function loadSessionHistory(id) {
     if (data.subagent_streams && Object.keys(data.subagent_streams).length) {
       replaySubagentStreams(id, data.subagent_streams);
     }
+    // 回放收尾统一刷一次运行中胶囊: spawn 回执置 run 的卡在
+    // completeToolCard 时 pinnedRun 可能尚未回填/卡片时序未定,
+    // 这里全部就位后重绘一次, 胶囊(输入卡左上)才会在刷新后出现。
+    if (typeof saRenderLiveBar === "function") saRenderLiveBar();
     // selectSession 不再 await 本函数: 滚动到底在这里补——同一任务内
     // 先滚后绘制, 观感即"加载中"直接跳到最新, 无滚动过程
     if (state.sessionId === id) scrollToBottom(true);

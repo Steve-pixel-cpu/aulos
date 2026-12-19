@@ -837,6 +837,12 @@ function formatExploreSummary(stats, toolCount, nodeCount, totalMs, isEn) {
 }
 
 function describeInput(raw, name) {  // 卡片标题一行摘要: JSON 先取 command/path 等关键字段，失败展示原文
+  // 历史回放的 input 已是对象(jsonl 反序列化), 实时是 JSON 字符串——
+  // 统一字符串化, 否则 String(对象) = "[object Object]" 成为卡片标题
+  // (20261219: 胶囊/卡片标题显示 [object Object])。
+  if (raw && typeof raw === "object") {
+    try { raw = JSON.stringify(raw); } catch (e) { /* 保底 */ }
+  }
   const clip = (s) => {
     const t = String(s || "").replace(/\s+/g, " ").trim();
     // 前 78 + 尾 12: 正则/长路径类参数尾段往往才是识别关键, 纯前缀
@@ -1020,16 +1026,30 @@ function completeToolCard(row, { is_error, denied, result_meta, output, duration
     const m = /agent_id:\s*([A-Za-z0-9_-]+)/.exec(String(output || ""));
     if (m) {
       upgradeToSubagentCard(row, m[1]);
-      // 回执升级后, 若 subagent_started 已先行把卡置"run"（onSubagentStarted
-      // 会吸收占位卡, 走不到这里; 这里兜的是 started 丢失/晚到的时序）,
-      // 卡片不在回执收口被翻绿——运行与否交给 subagent_done 翻转。
-      if (row.dataset.state === "run") saRenderLiveBar();
+      // 回执里的 status 就是 spawn 时刻的 manifest 状态: "running" = worker
+      // 还活着 → 收口置"run"而非无脑翻绿。此前无条件 setToolState(ok),
+      // 历史回放 / started 丢失 / remote 会话（无流记录可纠正）三场景下,
+      // 运行中的 worker 卡全被翻绿, 胶囊因此永不出现（20261219 现场:
+      // 界面上的 Running 徽标来自 Waiting 行, sa-card 本体是绿的）。
+      // 回执 completed（瞬间跑完）才翻绿; 运行与否仍归 done 翻转。
+      if (/status:\s*running/.test(String(output || ""))) {
+        setToolState(row, "run");
+        row._saSpawnRunning = true;   // 标志位: 收口分支不再翻绿
+        // 胶囊是"当前会话"语义: 该卡属于当前前台会话才刷新
+        if (row._saRun && pinnedRun === row._saRun) saRenderLiveBar();
+        else if (row._saRun === runOf(state.sessionId)) saRenderLiveBar();
+      }
     }
   }
   if (denied) {
     setToolState(row, "denied");
   } else if (is_error) {
     setToolState(row, "err");
+  } else if (row._saSpawnRunning) {
+    // agent_tool spawn 回执 running 分支刚置的"运行中"——不再翻绿。
+    // 标志位精确限定: 普通 tool_use 卡的 run 态仍正常收口翻 ok。
+    // （此前 run 在这里被无条件的 ok 分支立刻覆盖, 等于没改。）
+    row._saSpawnRunning = false;
   } else {
     setToolState(row, "ok");
   }
@@ -1874,7 +1894,11 @@ function onSubagentDone(msg, sid) {
 /* 轮次收口: 把该会话所有还挂在"运行中"的工具卡统一闭合为"已中断"
  * （被打断/异常/断连丢事件, 结果永远来不了）。 */
 function sweepPendingToolCards(run) {
-  const sweep = c => { if (c && c.dataset.state === "run") setToolState(c, "stopped"); };
+  // .sa-card(子代理卡)不在 sweep 之列: 它的生命周期由 subagent_done /
+  // 回放 ok / cancel 补发 done 管理, 与 Leader 轮次无关——agent_wait
+  // 收尾时 worker 可能还在跑, 轮次收口不该把子代理卡标"已中断"
+  // (20261219: 回放置 run 后被 turn_done 扫成 stopped, 胶囊再度消失)。
+  const sweep = c => { if (c && c.dataset.state === "run" && !c.classList.contains("sa-card")) setToolState(c, "stopped"); };
   Object.values(run.liveToolCards || {}).forEach(sweep);
   Object.values(run.toolResultIndex || {}).forEach(sweep);
   run.liveToolCards = {};
