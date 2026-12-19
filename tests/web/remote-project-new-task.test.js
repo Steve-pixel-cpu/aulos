@@ -230,7 +230,7 @@ test("项目组 '+' 与折叠: 远端组走该实例, 本地组走本地, 同路
   // (真实后端 note_remote_session_created 已注入缓存, 这里回显 state)
   const origFetch = window.fetch;
   window.fetch = async (url, opt = {}) => {
-    if (String(url) === "/api/sessions"
+    if (String(url).startsWith("/api/sessions")
         && (opt.method || "GET").toUpperCase() === "GET") {
       return jsonResp({ sessions: api.state.sessions,
         remote_instances: api.state.remoteInstances });

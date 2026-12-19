@@ -81,6 +81,8 @@ python server.py --host 0.0.0.0 --port 8000    # 或环境变量 AULOS_HOST=0.0.
 | 权限批复 / 会话白名单 | WS 或 REST `/api/permissions/respond`（session_id 还原为 raw）与 `/api/sessions/{id}/allow-rules` 透传远端 |
 | 会话搜索 | 本地 FTS + 所有远端实例搜索透传；远端命中 key 加命名空间前缀后合并 |
 | 列表缓存 | 每实例独立缓存：TTL 15s、stale 最长 60s、失败指数退避 4–120s；内容未变时保持列表引用稳定；配置变化（地址/token/名称）或删除实例立即重置缓存 |
+| 渐进式首屏 | `GET /api/sessions?partial=1` 返回已就绪子集并带 `sessions_loading`（本地元数据后台扫描中）与 `remote_loading`（远端首次拉取在途）；前端约 700ms 轮询补齐、页面隐藏时暂停、补齐后停止，加载行占位不闪空态。默认（不带 partial）仍返回完整列表且两个标记恒为 `false`，旧客户端不受影响 |
+| 列表非阻塞 | 列表接口不再同步等待远端首次拉取（`remote_sessions(wait_first=False)`）：远端未命中时先回本地首屏，由 `remote_loading` 通知前端轮询补齐。实例增改与健康周期探测会预热各实例列表缓存（`prewarm_remote_lists`），首个列表请求时远端数据通常已在缓存 |
 | 新建会话 | 远程实例分组头"+"→ 带目标实例的草稿：发送首条消息时 `POST /api/sessions {instance_id}` 透传远端建会话并回命名空间 id（远端建好后即注入本地列表缓存，侧栏立即可见）；草稿预选的权限/模型在 WS 首条消息前下发到远端。远端草稿的工作目录在远端机器上：目录 chip 只读展示（来自远端项目组"+"），无目录时隐藏，不提供选择/清除本机目录的入口（`openWsPop` 在远端草稿下直接拒绝，`/api/browse` 选中本机目录也不会写入草稿）。其余写操作（改标题/置顶/删除）照旧透传；归档不支持远端会话 |
 | 远端失联 | 列表保留旧数据至 stale 上限后剔除，不报错；远端会话操作返回 502/504；健康状态显示 unreachable |
 | 统计页/plans/其他 | 仍只覆盖本地会话（V1 边界） |

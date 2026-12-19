@@ -1113,5 +1113,7 @@ window.I18N_STRINGS_ZH = {
   "sidebar.098": "在此实例新建任务",
   "sidebar.099": "远程会话 · {p0}",
   "sidebar.100": "远程会话",
+  "sidebar.101": "正在加载会话…",
+  "sidebar.102": "正在加载远端会话…",
 };
 })();

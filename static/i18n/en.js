@@ -1123,5 +1123,7 @@ window.I18N_STRINGS_EN = {
   "sidebar.098": "New task on this instance",
   "sidebar.099": "Remote session · {p0}",
   "sidebar.100": "Remote session",
+  "sidebar.101": "Loading conversations…",
+  "sidebar.102": "Loading remote conversations…",
 };
 })();

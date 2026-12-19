@@ -659,6 +659,107 @@ def test_startup_maintenance_runs_three_jobs_in_order(monkeypatch):
 
     assert calls == ["reconcile", "backfill", "prune"]
 
+def test_startup_maintenance_waits_for_initial_meta_scan(monkeypatch):
+    """磁盘有会话且首轮扫描未完成: 维护先等扫描完成信号再跑 job（不再盲 sleep）。"""
+    class FakeStore:
+        def __init__(self):
+            self.initial_meta_scan_done = threading.Event()
+            self.started = []
+
+        def list_sessions_by_mtime(self):
+            return ["a", "b"]
+
+        def start_meta_scan(self, ids):
+            self.started.append(list(ids))
+
+    fake = FakeStore()
+    monkeypatch.setattr(server, "store", fake)
+    calls = []
+    monkeypatch.setattr(server, "_reconcile_orphan_agents",
+                        lambda: calls.append("reconcile"))
+    monkeypatch.setattr(server, "_startup_backfill_models",
+                        lambda: calls.append("backfill"))
+    monkeypatch.setattr(server, "_startup_stream_prune",
+                        lambda: calls.append("prune"))
+
+    # 扫描线程 80ms 后完成 → 维护必须等到信号才继续（信号未到不跑 job）
+    timer = threading.Timer(0.08, fake.initial_meta_scan_done.set)
+    timer.start()
+    t0 = time.monotonic()
+    server._run_startup_maintenance_jobs()
+    elapsed = time.monotonic() - t0
+    timer.join()
+
+    assert fake.started == [["a", "b"]]
+    assert calls == ["reconcile", "backfill", "prune"], "信号到达后按序执行"
+    assert elapsed >= 0.06, "未等扫描完成就跑维护（退化为盲跑）"
+
+
+def test_startup_maintenance_empty_library_skips_wait(monkeypatch):
+    """空库不等待首轮扫描, 维护立即执行。"""
+    class FakeStore:
+        def __init__(self):
+            self.initial_meta_scan_done = threading.Event()
+            self.started = []
+
+        def list_sessions_by_mtime(self):
+            return []
+
+        def start_meta_scan(self, ids):   # 不该被调用
+            self.started.append(list(ids))
+
+    fake = FakeStore()
+    monkeypatch.setattr(server, "store", fake)
+    calls = []
+    monkeypatch.setattr(server, "_reconcile_orphan_agents",
+                        lambda: calls.append("reconcile"))
+    monkeypatch.setattr(server, "_startup_backfill_models",
+                        lambda: calls.append("backfill"))
+    monkeypatch.setattr(server, "_startup_stream_prune",
+                        lambda: calls.append("prune"))
+
+    t0 = time.monotonic()
+    server._run_startup_maintenance_jobs()
+    elapsed = time.monotonic() - t0
+
+    assert fake.started == []
+    assert calls == ["reconcile", "backfill", "prune"]
+    assert elapsed < 1.0, "空库不该阻塞维护线程"
+
+
+def test_startup_maintenance_scan_timeout_falls_through(monkeypatch):
+    """首轮扫描信号迟迟不来: 超时兜底后维护照常执行, 不无限挂起。"""
+    class FakeStore:
+        def __init__(self):
+            self.initial_meta_scan_done = threading.Event()
+            self.started = []
+
+        def list_sessions_by_mtime(self):
+            return ["a"]
+
+        def start_meta_scan(self, ids):
+            self.started.append(list(ids))
+
+    fake = FakeStore()
+    monkeypatch.setattr(server, "store", fake)
+    monkeypatch.setattr(server, "_STARTUP_SCAN_WAIT_TIMEOUT", 0.05)
+    calls = []
+    monkeypatch.setattr(server, "_reconcile_orphan_agents",
+                        lambda: calls.append("reconcile"))
+    monkeypatch.setattr(server, "_startup_backfill_models",
+                        lambda: calls.append("backfill"))
+    monkeypatch.setattr(server, "_startup_stream_prune",
+                        lambda: calls.append("prune"))
+
+    t0 = time.monotonic()
+    server._run_startup_maintenance_jobs()
+    elapsed = time.monotonic() - t0
+
+    assert fake.started == [["a"]]
+    assert calls == ["reconcile", "backfill", "prune"]
+    assert elapsed < 5.0, "超时兜底生效, 未被 15s 常量卡死"
+
+
 
 # ------------------------------------------------------------
 # 附件（图片 / 文本文件）: 校验、WS user 消息落盘、历史回放、排队 qid

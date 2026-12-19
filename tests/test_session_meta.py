@@ -9,6 +9,10 @@
 追加与外部修改后缓存正确失效、命中缓存时零读盘。
 """
 
+import json
+import os
+import threading
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -194,11 +198,11 @@ def test_meta_cache_persists_across_store_instances(tmp_path, monkeypatch):
 
     store2 = SessionStore(tmp_path)
     calls = {"n": 0}
-    real = store2._read_entries
+    real = store2._scan_session_meta
     def counting(path):
         calls["n"] += 1
         return real(path)
-    monkeypatch.setattr(store2, "_read_entries", counting)
+    monkeypatch.setattr(store2, "_scan_session_meta", counting)
     cached = store2.get_session_meta("s")
     assert calls["n"] == 0, "持久缓存命中时不得重读 JSONL"
     assert cached["title"] == "持久标题"
@@ -215,3 +219,164 @@ def test_meta_cache_corrupt_file_is_ignored(tmp_path):
     add_msg(store, "s", "user", "hi")
     (tmp_path / ".session-meta-cache.json").write_text("{not json", encoding="utf-8")
     assert SessionStore(tmp_path).get_session_meta("s")["count"] == 1
+
+# ------------------------------------------------------------
+# 20261220: 轻量扫描 / v2 缓存指纹 / 渐进式列表回归
+# ------------------------------------------------------------
+
+def test_meta_scan_skips_pydantic_message_validation(tmp_path, monkeypatch):
+    """轻量元数据扫描不再对消息条目做 StorageEntry/Message 全量校验。"""
+    from aulos import storage as storage_mod
+    store = SessionStore(tmp_path)
+    p = add_msg(store, "s", "user", "你好")
+    add_msg(store, "s", "assistant", "收到", parent=p)
+    store.set_title("s", "标题")
+
+    def boom(*_a, **_kw):
+        raise AssertionError("轻量扫描不应调用 Pydantic 消息校验")
+
+    monkeypatch.setattr(storage_mod.StorageEntry, "model_validate", boom)
+    monkeypatch.setattr(storage_mod.Message, "model_validate", boom)
+    meta = store.get_session_meta("s")
+    assert meta["count"] == 2
+    assert meta["title"] == "标题"
+    assert meta["first_user_text"] == "你好"
+
+
+def test_meta_cache_fingerprint_hit_after_copy_mtime_change(tmp_path, monkeypatch):
+    """跨机器复制/还原导致 mtime 变化但 size/首尾内容相同: 指纹兜底命中并写回新 mtime。"""
+    store = SessionStore(tmp_path)
+    add_msg(store, "s", "user", "搬运前")
+    store.set_title("s", "搬运标题")
+    assert store.get_session_meta("s")["title"] == "搬运标题"
+    store.flush_meta_cache()
+    path = store._session_path("s")
+    old_ns = path.stat().st_mtime_ns
+    os.utime(path, ns=(old_ns + 1_000_000_000, old_ns + 2_000_000_000))
+    new_ns = path.stat().st_mtime_ns
+    assert new_ns != old_ns
+
+    store2 = SessionStore(tmp_path)
+    calls = {"n": 0}
+    real = store2._scan_session_meta
+
+    def counting(p):
+        calls["n"] += 1
+        return real(p)
+
+    monkeypatch.setattr(store2, "_scan_session_meta", counting)
+    meta = store2.get_session_meta("s")
+    assert meta["title"] == "搬运标题"
+    assert meta["count"] == 1
+    assert calls["n"] == 0, "内容未变时指纹兜底应命中缓存"
+    assert store2._meta_cache["s"][0] == (new_ns, path.stat().st_size)
+
+
+def test_v1_meta_cache_entries_are_rescanned_for_internal_fields(tmp_path):
+    """旧 v1 缓存缺内部字段（_has_model_record 等）: 不能直接复用导致回填误判。"""
+    store = SessionStore(tmp_path)
+    add_msg(store, "s", "user", "你好")
+    store.set_model("s", "p1", "m1")
+    path = store._session_path("s")
+    st = path.stat()
+    (tmp_path / ".session-meta-cache.json").write_text(json.dumps({
+        "version": 1,
+        "entries": {"s": {
+            "key": [st.st_mtime_ns, st.st_size],
+            "meta": {"title": None, "count": 0, "workdir": None, "mode": None,
+                     "plan": False, "provider_id": None, "model_id": None,
+                     "first_user_text": None, "archived": False,
+                     "pinned": False, "last_activity": 0.0},
+        }},
+    }), encoding="utf-8")
+
+    fresh = SessionStore(tmp_path)
+    meta = fresh.get_session_meta("s")
+    assert meta["count"] == 1
+    assert fresh.session_has_model_record("s") is True
+    assert fresh._meta_cache["s"][2]["_has_model_record"] is True
+
+
+def test_meta_record_append_does_not_patch_stale_cache(tmp_path):
+    """缓存过期后追加元数据记录: 不得拿旧快照打上新 key（会丢消息数）。"""
+    store = SessionStore(tmp_path)
+    p1 = add_msg(store, "s", "user", "第一条")
+    assert store.get_session_meta("s")["count"] == 1
+    other = SessionStore(tmp_path)
+    add_msg(other, "s", "assistant", "第二条", parent=p1)
+    store.set_title("s", "改名")
+    meta = store.get_session_meta("s")
+    assert meta["count"] == 2
+    assert meta["title"] == "改名"
+
+
+def test_session_has_model_record_distinguishes_clear_from_absent(tmp_path):
+    store = SessionStore(tmp_path)
+    store.set_title("absent", "只有标题")
+    store.set_model("cleared", None, None)
+    assert store.session_has_model_record("absent") is False
+    assert store.session_has_model_record("cleared") is True
+    assert store.get_model("cleared") == (None, None)
+    store.set_model("cleared", "p1", "m1")
+    assert store.get_session_meta("cleared")["model_id"] == "m1"
+    store.set_model("cleared", None, None)
+    assert store.get_session_meta("cleared")["model_id"] is None
+    assert store.session_has_model_record("cleared") is True
+
+
+def test_meta_scan_progressive_api(tmp_path):
+    """后台渐进扫描: peek 未就绪返回 None, 扫描完成后可取并置初始完成事件。"""
+    store = SessionStore(tmp_path)
+    add_msg(store, "s1", "user", "one")
+    add_msg(store, "s2", "user", "two")
+    assert store.peek_session_meta("s1") is None
+    ordered = store.list_sessions_by_mtime()
+    assert set(ordered) == {"s1", "s2"}
+    store.start_meta_scan(ordered)
+    assert store.wait_meta_scan_idle(timeout=5.0)
+    assert store.initial_meta_scan_done.is_set()
+    assert store.peek_session_meta("s1")["count"] == 1
+    assert store.peek_session_meta("s2")["count"] == 1
+
+
+def test_list_endpoint_partial_progressive_and_default_complete(meta_client, monkeypatch):
+    """partial=1 返回已就绪子集 + sessions_loading; 默认模式仍返回完整列表。"""
+    import aulos.server as server
+    client, store = meta_client
+    monkeypatch.setattr(server.remote, "remote_sessions",
+                        lambda wait_first=False, timeout=2.0: [])
+    monkeypatch.setattr(server.remote, "remote_sessions_loading", lambda: False)
+    add_msg(store, "old", "user", "旧会话")
+    add_msg(store, "new", "user", "新会话")
+    old_path = store._session_path("old")
+    new_path = store._session_path("new")
+    ns = old_path.stat().st_mtime_ns
+    os.utime(old_path, ns=(ns, ns))
+    os.utime(new_path, ns=(ns + 5_000_000_000, ns + 5_000_000_000))
+    assert store.get_session_meta("new")["count"] == 1
+    gate = threading.Event()
+    real_scan = store._scan_session_meta
+
+    def slow_scan(path):
+        if path.stem == "old":
+            gate.wait(5)
+        return real_scan(path)
+
+    monkeypatch.setattr(store, "_scan_session_meta", slow_scan)
+    try:
+        r = client.get("/api/sessions?partial=1")
+        assert r.status_code == 200
+        data = r.json()
+        assert [s["id"] for s in data["sessions"]] == ["new"]
+        assert data["sessions_loading"] is True
+    finally:
+        gate.set()
+        store.wait_meta_scan_idle(timeout=5)
+
+    data2 = client.get("/api/sessions?partial=1").json()
+    assert {s["id"] for s in data2["sessions"]} == {"old", "new"}
+    assert data2["sessions_loading"] is False
+
+    full = client.get("/api/sessions").json()
+    assert {s["id"] for s in full["sessions"]} == {"old", "new"}
+    assert full["sessions_loading"] is False

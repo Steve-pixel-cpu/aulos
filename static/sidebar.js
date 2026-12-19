@@ -79,25 +79,123 @@ function displayTitle(s) {
 
 let loadSessionsSeq = 0;     // 发出序号
 let loadSessionsWritten = 0; // 已落地写入的最大序号
+let sessionsPollTimer = null;
+const SESSIONS_POLL_MS = 700;   // 渐进列表/远端未就绪时的补齐轮询间隔
+
+function stopSessionsPoll() {
+  if (sessionsPollTimer) { clearTimeout(sessionsPollTimer); sessionsPollTimer = null; }
+}
+
+function scheduleSessionsPoll() {
+  if (sessionsPollTimer) return;
+  // 页面隐藏时不轮询（省电/避免后台定时器堆积）; 切回前台由
+  // visibilitychange/focus 立即触发一次 loadSessions 补齐。
+  if (typeof document !== "undefined" && document.hidden) return;
+  sessionsPollTimer = setTimeout(() => {
+    sessionsPollTimer = null;
+    loadSessions().catch(() => {});
+  }, SESSIONS_POLL_MS);
+}
+
+/* 首屏启动等待: init() 用谓词决定何时可自动选会话/进草稿（渐进首屏
+ * 首批可能只有部分会话或为空但 sessions_loading=true, 不能误判空库）。
+ * 每次 loadSessions 落地都会通知检查, 谓词通过即 resolve。 */
+const sessionsBootWaiters = [];
+function sessionsBootTick() {
+  for (let i = sessionsBootWaiters.length - 1; i >= 0; i--) {
+    const w = sessionsBootWaiters[i];
+    let ok = false;
+    try { ok = !!w.check(); } catch (e) { ok = true; }
+    if (!ok) continue;
+    sessionsBootWaiters.splice(i, 1);
+    w.resolve();
+  }
+}
+function waitForSessions(check) {
+  if (check()) return Promise.resolve();
+  return new Promise(resolve => sessionsBootWaiters.push({ check, resolve }));
+}
+window.waitForSessions = waitForSessions;
+
+function resumeSessionsLoading() {
+  // 页面回到前台: 隐藏期间暂停了轮询, 此时补拉一次（若仍在加载）
+  if (!state.sessionsLoaded) return;
+  if (state.sessionsLoading || state.remoteLoading) {
+    stopSessionsPoll();
+    loadSessions().catch(() => {});
+  }
+}
+window.addEventListener("visibilitychange", () => {
+  if (!document.hidden) resumeSessionsLoading();
+});
+window.addEventListener("focus", resumeSessionsLoading);
+
 async function loadSessions() {
+  stopSessionsPoll();
   const seq = ++loadSessionsSeq;
   try {
-    const r = await fetch("/api/sessions");
+    // partial=1: 渐进列表——后端按 mtime 倒序后台轻量扫描, 先返回已就绪
+    // 的会话并带 sessions_loading; 远端未命中时带 remote_loading 而不阻塞
+    // 本地首屏。前端据此短轮询补齐, 列表渲染用签名防重绘闪烁。
+    const r = await fetch("/api/sessions?partial=1");
     const data = await r.json();
     if (seq < loadSessionsWritten) return;   // 已有更新的响应写过: 丢弃旧响应
-    state.sessions = data.sessions;
+    state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
     state.remoteInstances = Array.isArray(data.remote_instances) ? data.remote_instances : [];
+    state.sessionsLoading = !!data.sessions_loading;
+    state.remoteLoading = !!data.remote_loading;
+    state.sessionsLoaded = true;
     loadSessionsWritten = seq;
     // 会话列表同源回填: 顶栏工作区胶囊读 run.currentWorkdir, 而它只在
     // 首次切入会话时从 /messages 填充一次——发送首条消息落盘 workdir、
     // 或已开会话被移动项目后若不刷新, 胶囊与侧栏分组会各说各话。
-    for (const s of data.sessions) {
+    for (const s of state.sessions) {
       const run = state.runs?.[s.id];
       if (run) run.currentWorkdir = s.workdir || null;
     }
     renderSessionList();
     refreshWorkdirTag();
-  } catch (e) { console.error("加载会话列表失败", e); }
+    if (state.sessionsLoading || state.remoteLoading) scheduleSessionsPoll();
+    else stopSessionsPoll();
+  } catch (e) {
+    console.error("加载会话列表失败", e);
+    if (seq >= loadSessionsWritten) {
+      state.sessionsLoaded = true;
+      if (state.sessionsLoading || state.remoteLoading) scheduleSessionsPoll();
+      renderSessionList();   // 失败也要把加载行撤下, 露出已有列表/空态
+    }
+  } finally {
+    sessionsBootTick();
+  }
+}
+
+/* 首屏/渐进加载占位行: 本地扫描或远端首次拉取未就绪时给明确反馈,
+ * 避免把「正在加载」误显示成空库。 */
+function makeLoadingRow(text) {
+  const row = document.createElement("div");
+  row.className = "list-loading";
+  row.setAttribute("role", "status");
+  const sp = document.createElement("span");
+  sp.className = "list-spinner";
+  const tx = document.createElement("span");
+  tx.className = "list-loading-text";
+  tx.textContent = text;
+  row.appendChild(sp);
+  row.appendChild(tx);
+  return row;
+}
+function listIsLoading() {
+  return !state.sessionsLoaded || !!state.sessionsLoading || !!state.remoteLoading;
+}
+function appendLoadingRows() {
+  const list = $("session-list");
+  if (!list) return;
+  if (!state.sessionsLoaded || state.sessionsLoading) {
+    list.appendChild(makeLoadingRow(t("sidebar.101")));
+  }
+  if (state.remoteLoading) {
+    list.appendChild(makeLoadingRow(t("sidebar.102")));
+  }
 }
 
 const TRASH_SMALL_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9.5 7V5h5v2M6.5 7l1 13h9l1-13"/></svg>';
@@ -413,6 +511,7 @@ function renderSessionList() {
     state.archiveView, archiveSortMode(), state.sideTab, state.sessionId,
     [...state.projectOrder],
     $("search-input").value || "", state.fulltext && state.fulltext.hits || null,
+    !!state.sessionsLoaded, !!state.sessionsLoading, !!state.remoteLoading,
     state.sessions.map(s => [s.id, s.mtime, s.title, s.pinned, s.archived,
                              s.workdir, s.message_count, !!s.remote,
                              s.instance_id || "", s.instance_name || ""]),
@@ -460,7 +559,8 @@ function renderSessionList() {
   const remoteHits = q ? remoteAll.filter(s =>
     (s.title || "").toLowerCase().includes(q)
     || (s.workdir || "").toLowerCase().includes(q)) : remoteAll;
-  if (q && !sessions.length && ftsActive && !Object.keys(fts.hits).length && !fts.pending) {
+  if (!listIsLoading() && q && !sessions.length && ftsActive
+      && !Object.keys(fts.hits).length && !fts.pending) {
     const e = document.createElement("div");
     e.className = "list-empty";
     e.textContent = t("sidebar.042");
@@ -580,6 +680,10 @@ function renderSessionList() {
     toolRow.appendChild(more);
     list.appendChild(toolRow);
     if (!sessions.length) {
+      if (listIsLoading()) {
+        appendLoadingRows();
+        return;
+      }
       /* 空态跟随搜索语境: 搜索中是"没有匹配", 平时引导去批量归档。
        * 必须用 appendChild——innerHTML += 会销毁重建整个容器,
        * 工具行按钮的事件绑定随旧元素一起被抹掉（点击无反应） */
@@ -599,10 +703,12 @@ function renderSessionList() {
       list.appendChild(it);
     }
     renderRemoteBlock(remoteHits);
+    appendLoadingRows();
     return;
   }
   if (state.sideTab === "group") {
     if (!sessions.length) {
+      if (listIsLoading()) { appendLoadingRows(); return; }
       list.innerHTML = '<div class="list-empty">' + (q ? t("sidebar.055") : t("sidebar.056")) + "</div>";
       return;
     }
@@ -620,6 +726,7 @@ function renderSessionList() {
     }
     // 置顶已在「已置顶」块展示: 远程分组只放未置顶, 避免重复
     renderRemoteBlock(remoteHits.filter(s => !s.pinned));
+    appendLoadingRows();
     return;
   }
 
@@ -651,7 +758,8 @@ function renderSessionList() {
   headRow.appendChild(addBtn);
   list.appendChild(headRow);
 
-  if (!sessions.length && (q || !state.customProjects.length)) {
+  if (!sessions.length && (q || !state.customProjects.length)
+      && !listIsLoading()) {
     const e = document.createElement("div");
     e.className = "list-empty";
     e.textContent = q ? t("sidebar.059") : t("sidebar.060");
@@ -891,6 +999,7 @@ function renderSessionList() {
   renderRemoteBlock(state.sideTab === "project" && !state.archiveView
     ? remoteHits.filter(s => !s.workdir && !s.pinned)
     : remoteHits.filter(s => !s.pinned));
+  appendLoadingRows();
 }
 
 /* 远端条目的实例徽标: 同一项目组里混排本地/远端时, 徽标说明这条任务

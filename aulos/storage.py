@@ -2,11 +2,12 @@ import json
 import hashlib
 import os
 import threading
+import time
 import uuid
-from typing import Literal, List
+from collections import deque
+from typing import Literal, List, Optional
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
 
 from pydantic import BaseModel, ValidationError
 
@@ -121,17 +122,30 @@ class SessionStore:
         # 文件追加(新消息)必改 mtime/size, 缓存自然失效; 进程重启清零,
         # 无持久化——派生数据不落盘, 永不与 JSONL 失同步。
         self._search_text_cache: dict[Path, tuple[int, int, str]] = {}
-        # 会话列表元数据缓存: session_id -> ((mtime_ns, size), meta dict)。
+        # 会话列表元数据缓存: session_id -> ((mtime_ns, size), 内容指纹, meta)。
         # 同一套失效哲学, 供 get_session_meta 单遍读盘用。
         # 20261215: 增加磁盘持久化（首屏 /api/sessions 250+ 会话冷启动读
         # 184MB JSONL 约 2.6s）——进程重启后 key 仍匹配的会话直接复用,
         # 只有追加过/被重写的会话重算; mtime_ns+size 变了自然失效, 不会
         # 与 JSONL 失同步。
-        self._meta_cache: dict[str, tuple[tuple[int, int], dict]] = {}
+        # 20261220: 增加首尾片段指纹。搬机器/复制目录后 mtime 会变但内容
+        # 未变, 指纹兜底命中并把新 mtime 写回缓存; 只在 mtime 失配时读首尾
+        # 各 4KB, 正常缓存命中路径零额外读盘。
+        self._meta_cache: dict[str, tuple[tuple[int, int], Optional[str], dict]] = {}
         self._meta_cache_path = storage_dir / ".session-meta-cache.json"
         self._meta_cache_loaded = False
         self._meta_cache_dirty = False
         self._meta_cache_lock = threading.RLock()   # RLock: 载入/写入可能被同一线程重入
+        # 渐进式首屏扫描: 后台线程按 mtime 倒序逐会话填充元数据缓存,
+        # 部分响应只读已就绪缓存, 不阻塞整个会话库解析。
+        self._meta_scan_cond = threading.Condition()
+        self._meta_scan_thread: Optional[threading.Thread] = None
+        self._meta_scan_pending: deque[str] = deque()
+        self._meta_scan_seen: set[str] = set()
+        self._meta_scan_active = False
+        self._meta_scan_generation = 0
+        self._meta_scan_progress_tick = 0
+        self.initial_meta_scan_done = threading.Event()
 
     def _load_meta_cache(self) -> None:
         """惰性载入持久化元数据缓存; 缺文件/损坏/版本不符一律当没有。"""
@@ -144,19 +158,25 @@ class SessionStore:
             data = json.loads(raw)
         except (OSError, ValueError):
             return
-        if not isinstance(data, dict) or data.get("version") != 1:
+        if not isinstance(data, dict):
             return
+        version = data.get("version")
         entries = data.get("entries")
-        if not isinstance(entries, dict):
+        if version not in (1, 2) or not isinstance(entries, dict):
             return
-        loaded: dict[str, tuple[tuple[int, int], dict]] = {}
+        loaded: dict[str, tuple[tuple[int, int], Optional[str], dict]] = {}
         for sid, item in entries.items():
             try:
+                if not isinstance(item, dict):
+                    continue
                 key, meta = item["key"], item["meta"]
                 if (not isinstance(key, list) or len(key) != 2
                         or not isinstance(meta, dict)):
                     continue
-                loaded[str(sid)] = ((int(key[0]), int(key[1])), meta)
+                fp = item.get("fp") if version == 2 else None
+                if fp is not None and not isinstance(fp, str):
+                    fp = None
+                loaded[str(sid)] = ((int(key[0]), int(key[1])), fp, meta)
             except (KeyError, TypeError, ValueError):
                 continue
         with self._meta_cache_lock:
@@ -170,10 +190,10 @@ class SessionStore:
             if not self._meta_cache_dirty:
                 return
             data = {
-                "version": 1,
+                "version": 2,
                 "entries": {
-                    sid: {"key": [key[0], key[1]], "meta": meta}
-                    for sid, (key, meta) in self._meta_cache.items()
+                    sid: {"key": [key[0], key[1]], "fp": fp, "meta": meta}
+                    for sid, (key, fp, meta) in self._meta_cache.items()
                 },
             }
             text = json.dumps(data, ensure_ascii=False)
@@ -184,7 +204,18 @@ class SessionStore:
         except OSError:
             pass   # 缓存写失败只是下次启动慢一点, 不影响主流程
 
-    def  _append_entry(self, path: Path, entry):
+    def _write_entry_payload(self, path: Path, entry) -> None:
+        """真正落盘的一段追加（调用方须已持有 _append_lock）。"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = entry.model_dump() if isinstance(entry, BaseModel) else entry
+        text = json.dumps(data, ensure_ascii=False)
+        payload = (text.encode("utf-8", errors="surrogatepass")
+                   .decode("utf-8", errors="replace")
+                   .encode("utf-8") + b"\n")
+        with open(path, "ab") as f:
+            f.write(payload)
+
+    def _append_entry(self, path: Path, entry):
         """追加一条 JSONL 记录。entry 是已 dump 的 dict 或 pydantic 模型。
 
         整条记录序列化成一段 bytes 后**单次** write 追加: json.dumps 的
@@ -192,15 +223,52 @@ class SessionStore:
         O_APPEND 语义, 记录要么整行落下要么不落, 不会被别的并发写半路
         撕开。代理字符(上游 errors="surrogateescape" 之类漏进来的)在
         编码时就地转 U+FFFD, 保证 utf-8 编码永不抛错、永不吐裸字节。"""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = entry.model_dump() if isinstance(entry, BaseModel) else entry
-        text = json.dumps(data, ensure_ascii=False)
-        payload = (text.encode("utf-8", errors="surrogatepass")
-                   .decode("utf-8", errors="replace")
-                   .encode("utf-8") + b"\n")
-        with self._append_lock, open(path, "ab") as f:
-            f.write(payload)
+        with self._append_lock:
+            self._write_entry_payload(path, entry)
 
+    def _invalidate_meta_cache(self, session_id: str) -> None:
+        with self._meta_cache_lock:
+            if self._meta_cache.pop(session_id, None) is not None:
+                self._meta_cache_dirty = True
+
+    def _append_meta_record(self, session_id: str, record, changes: dict) -> None:
+        """追加元数据记录并同步刷新内存元数据缓存。
+
+        列表渐进扫描期间, 列表接口自己会回填标题/归档等（追加记录改
+        mtime/size）。如果不同步缓存, 下一次 peek 会因 key 失配短暂看不到
+        这个会话（闪烁）。仅当写前缓存项与旧文件完全对齐且字段完整时才
+        打补丁; 若写前文件已发生外部追加（缓存本就过期）, 直接丢弃缓存
+        让下次扫描按完整文件重算（避免把旧 count 等字段打上新 key）。"""
+        path = self._session_path(session_id)
+        with self._append_lock:
+            try:
+                st0 = path.stat()
+                pre_key = (st0.st_mtime_ns, st0.st_size)
+            except OSError:
+                pre_key = None
+            self._write_entry_payload(path, record)
+            try:
+                st = path.stat()
+                new_key = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                new_key = None
+            fp = (self._meta_fingerprint(path, new_key[1])
+                  if new_key is not None else None)
+            with self._meta_cache_lock:
+                entry = self._meta_cache.get(session_id)
+                if entry is None:
+                    return
+                if (new_key is not None and pre_key is not None
+                        and entry[0] == pre_key
+                        and self._meta_cache_complete(entry[2])):
+                    meta = dict(entry[2])
+                    meta.update(changes)
+                    self._meta_cache[session_id] = (new_key, fp, meta)
+                    self._meta_cache_dirty = True
+                elif entry[0] != new_key:
+                    # 写前缓存已过期/不完整: 不能补丁, 丢弃让下次重算
+                    self._meta_cache.pop(session_id, None)
+                    self._meta_cache_dirty = True
 
     def save_message(self, session_id: str, message: Message, parent_uuid: Optional[str]) -> str:
         file_path = self._session_path(session_id)
@@ -347,6 +415,7 @@ class SessionStore:
         if not file_path.exists():
             raise KeyError(session_id)
         file_path.unlink()
+        self._invalidate_meta_cache(session_id)
 
     # --- 子代理流持久化 (2026-10-21) ---
     # 单会话子代理流的总字节预算: 超限重写丢弃最老的整条流(以 agent
@@ -411,6 +480,7 @@ class SessionStore:
             tmp = path.with_suffix(".jsonl.tmp")
             tmp.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
             os.replace(tmp, path)
+        self._invalidate_meta_cache(session_id)
 
     def get_subagent_streams(self, session_id: str) -> dict[str, dict]:
         """读取会话的全部子代理流, 聚合为 agent_id -> {
@@ -434,20 +504,23 @@ class SessionStore:
                                retention_days: int) -> bool:
         """按保留期清理: 会话文件最老记录时间距今超期时, 剔除该会话全部
         subagent_stream 记录(以会话为粒度——流只为回放服务, 半新半旧的
-        会话留一半流没有消费场景)。返回是否发生重写。"""
+        会话留一半流没有消费场景)。返回是否发生重写。
+
+        走元数据缓存的轻量扫描结果（_oldest_stream_ts）判断, 不再为裁剪
+        一次性整库 Pydantic 解析所有消息条目。"""
         import time as _time
         path = self._session_path(session_id)
         if not path.exists():
             return False
-        entries = self._read_entries(path)
-        streams = [e for e in entries if isinstance(e, SubagentStreamRecord)]
-        if not streams:
+        # 元数据缓存缺失时轻量扫描一遍（仍不触碰 _read_entries）
+        meta = self._get_session_meta_raw(session_id)
+        oldest = meta.get("_oldest_stream_ts")
+        if not oldest:
             return False
-        oldest = streams[0].timestamp
         try:
             ts = datetime.fromisoformat(oldest)
             age_days = (_time.time() - ts.timestamp()) / 86400
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         if age_days <= retention_days:
             return False
@@ -458,6 +531,7 @@ class SessionStore:
             tmp = path.with_suffix(".jsonl.tmp")
             tmp.write_text("\n".join(kept) + "\n", encoding="utf-8")
             os.replace(tmp, path)
+        self._invalidate_meta_cache(session_id)
         return True
         # 注: 不手动清 _meta_cache——重写必改 (mtime_ns, size), 缓存键
         # 自然失配, get_meta 下次自动重算。与按预算裁剪路径同一哲学。
@@ -474,7 +548,7 @@ class SessionStore:
             title=title,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
-        self._append_entry(self._session_path(session_id), record)
+        self._append_meta_record(session_id, record, {"title": title})
 
     def archive_session(self, session_id: str, archived: bool) -> None:
         """追加一条归档记录（归档/恢复共用, 展示层取最新）。
@@ -483,7 +557,8 @@ class SessionStore:
             archived=bool(archived),
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
-        self._append_entry(self._session_path(session_id), record)
+        self._append_meta_record(session_id, record,
+                                 {"archived": bool(archived)})
 
     def pin_session(self, session_id: str, pinned: bool) -> None:
         """追加一条置顶记录（置顶/取消共用, 展示层取最新）。
@@ -492,7 +567,8 @@ class SessionStore:
             pinned=bool(pinned),
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
-        self._append_entry(self._session_path(session_id), record)
+        self._append_meta_record(session_id, record,
+                                 {"pinned": bool(pinned)})
 
     @staticmethod
     def _message_sha(message: Message) -> str:
@@ -554,7 +630,7 @@ class SessionStore:
             workdir=workdir,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
-        self._append_entry(self._session_path(session_id), record)
+        self._append_meta_record(session_id, record, {"workdir": workdir})
 
     def get_workdir(self, session_id: str) -> Optional[str]:
         """返回会话工作目录; 没有记录返回 None（工具回退到服务进程 cwd）。"""
@@ -574,7 +650,11 @@ class SessionStore:
             plan=bool(plan),
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
-        self._append_entry(self._session_path(session_id), record)
+        norm_mode, norm_plan = mode, bool(plan)
+        if norm_mode in ("plan", "read-only"):
+            norm_mode, norm_plan = "prompt", True
+        self._append_meta_record(session_id, record,
+                                 {"mode": norm_mode, "plan": norm_plan})
 
     def get_permission_mode(self, session_id: str) -> tuple:
         """返回 (基础权限模式名, 计划开关); 没有记录返回 (None, False)
@@ -600,7 +680,10 @@ class SessionStore:
             model_id=model_id,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
-        self._append_entry(self._session_path(session_id), record)
+        self._append_meta_record(session_id, record, {
+            "provider_id": provider_id, "model_id": model_id,
+            "_has_model_record": True,
+        })
 
     def get_model(self, session_id: str) -> tuple[Optional[str], Optional[str]]:
         """返回会话模型 (provider_id, model_id); 没有记录返回 (None, None)
@@ -614,25 +697,181 @@ class SessionStore:
             return (None, None)
         return (latest.provider_id, latest.model_id)
 
-    def get_session_meta(self, session_id: str) -> dict:
-        """会话列表元数据: 单遍读盘一次提取 title/消息数/workdir/权限
-        模式/模型。GET /api/sessions 的专用通道——旧实现每会话连调 5 个
-        getter, 每个都整文件读盘解析, 会话库一大, 每次列表就是几十 MB 的
-        读盘大户。
+    @staticmethod
+    def _empty_meta() -> dict:
+        return {"title": None, "count": 0, "workdir": None, "mode": None,
+                "plan": False, "provider_id": None, "model_id": None,
+                "first_user_text": None, "archived": False, "pinned": False}
 
-        字段语义与对应 getter 逐一对齐: title = 最新 TitleRecord（无则
-        None, 兜底命名留给调用方, 所需的 first_user_text 一并返回）;
-        count = count_messages（活跃链长度）; mode/plan = get_permission_mode
-        （含 plan/read-only 旧数据归一）; provider_id/model_id = get_model;
-        workdir = get_workdir; first_user_text = 首条用户消息的拼接文本
-        （首条非用户消息/无文本则 None）。
+    @staticmethod
+    def _public_meta(meta: dict) -> dict:
+        """返回给调用方的元数据: 去掉 _ 开头的内部缓存字段（是否已有模型
+        记录 / 子代理流最老时间等, 只供缓存与启动维护复用）。"""
+        return {k: v for k, v in meta.items() if not k.startswith("_")}
 
-        返回缓存副本, 调用方可放心改。缓存校验与 _search_text_cache 同一
-        套哲学: (mtime_ns, size) 对不上即重算——追加写入必改两者, 自然
-        失效; 进程重启清零, 派生数据不落盘, 永不与 JSONL 失同步。"""
-        empty = {"title": None, "count": 0, "workdir": None, "mode": None,
-                 "plan": False, "provider_id": None, "model_id": None,
-                 "first_user_text": None, "archived": False, "pinned": False}
+    @staticmethod
+    def _meta_cache_complete(meta: dict) -> bool:
+        """v2 缓存字段完整性: v1 旧缓存缺 _has_model_record/_oldest_stream_ts,
+        不能当有效记录复用（否则启动回填/流裁剪会误判无记录）。"""
+        return "_has_model_record" in meta and "_oldest_stream_ts" in meta
+
+    @classmethod
+    def _meta_fingerprint(cls, file_path: Path, size: int) -> Optional[str]:
+        """会话内容指纹: size + 首 4KB + 尾 4KB 的 SHA-256。仅用于
+        mtime 变化（复制/搬机器/还原）时的兜底命中; 读取失败返回 None。"""
+        try:
+            h = hashlib.sha256()
+            h.update(str(size).encode("ascii"))
+            with open(file_path, "rb") as f:
+                h.update(f.read(cls._META_FP_EDGE))
+                if size > cls._META_FP_EDGE:
+                    f.seek(max(0, size - cls._META_FP_EDGE))
+                    h.update(f.read(cls._META_FP_EDGE))
+            return h.hexdigest()
+        except OSError:
+            return None
+
+    _META_FP_EDGE = 4096
+
+    def _scan_session_meta(self, file_path: Path) -> dict:
+        """轻量冷扫描: 直接 json.loads 每行并按 dict 读取元数据, 消息条目
+        只做与 StorageEntry 等价的必要字段校验 + 活跃链摘要, 不再为每条
+        消息构造 Pydantic Message/嵌套模型（大库首装的主要耗时来源）。
+
+        字段语义与 _read_entries + getter 逐一对齐; 额外记录两个内部字段
+        供缓存复用: _has_model_record（区分无记录与清空覆盖）与
+        _oldest_stream_ts（按保留期裁剪子代理流时免整库 Pydantic 解析）。
+        """
+        title: Optional[str] = None
+        workdir: Optional[str] = None
+        mode: Optional[str] = None
+        plan = False
+        provider_id: Optional[str] = None
+        model_id: Optional[str] = None
+        has_model_record = False
+        archived = False
+        pinned = False
+        oldest_stream_ts: Optional[str] = None
+        last_activity: float = 0.0
+        # (uuid, parent_uuid, role, 首条用户文本候选)
+        msg_entries: list[tuple[str, Optional[str], object, Optional[str]]] = []
+
+        try:
+            text = read_text_with_retry(file_path)
+        except OSError:
+            return self._empty_meta()
+        for line_no, line in enumerate(text.split("\n"), 1):
+            if line.strip() == "":
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError as e:
+                print(f"[WARN] line {line_no}: JSON 解析失败 - {e}")
+                continue
+            if not isinstance(data, dict):
+                continue
+            rtype = data.get("type")
+            try:
+                if rtype == "title":
+                    title = TitleRecord.model_validate(data).title
+                elif rtype == "workdir":
+                    workdir = WorkdirRecord.model_validate(data).workdir
+                elif rtype == "permission_mode":
+                    rec = PermissionModeRecord.model_validate(data)
+                    mode, plan = rec.mode, bool(rec.plan)
+                elif rtype == "model":
+                    rec = ModelRecord.model_validate(data)
+                    provider_id, model_id = rec.provider_id, rec.model_id
+                    has_model_record = True
+                elif rtype == "archive":
+                    archived = bool(ArchiveRecord.model_validate(data).archived)
+                elif rtype == "pin":
+                    pinned = bool(PinRecord.model_validate(data).pinned)
+                elif rtype == "session_memory":
+                    # 列表元数据不需要摘要正文; 损坏记录老实现也只是跳过
+                    continue
+                elif rtype == "subagent_stream":
+                    if oldest_stream_ts is None:
+                        rec = SubagentStreamRecord.model_validate(data)
+                        oldest_stream_ts = rec.timestamp
+                    continue
+                else:
+                    # StorageEntry 等价校验: uuid/timestamp 为 str;
+                    # parent_uuid 可缺省或 None/str; message 必须是 dict。
+                    # 注意 Pydantic 不校验 message 内部结构, 这里同样保持。
+                    uid = data.get("uuid")
+                    parent = data.get("parent_uuid")
+                    message = data.get("message")
+                    ts_val = data.get("timestamp")
+                    if (not isinstance(uid, str)
+                            or not isinstance(message, dict)
+                            or not isinstance(ts_val, str)
+                            or (parent is not None and not isinstance(parent, str))):
+                        continue
+                    try:
+                        last_activity = datetime.fromisoformat(ts_val).timestamp()
+                    except (ValueError, TypeError):
+                        pass
+                    role = message.get("role")
+                    first_text: Optional[str] = None
+                    if role == "user":
+                        content = message.get("content", [])
+                        if isinstance(content, list):
+                            parts: list[str] = []
+                            for b in content:
+                                if isinstance(b, dict) and b.get("type") == "text":
+                                    tv = b.get("text", "")
+                                    if isinstance(tv, str):
+                                        parts.append(tv)
+                            joined = " ".join(parts).strip()
+                            first_text = joined or None
+                    msg_entries.append((uid, parent, role, first_text))
+            except ValidationError as e:
+                print(f"[WARN] line {line_no}: 校验失败 - {e}")
+                continue
+        if mode in ("plan", "read-only"):   # 旧数据归一: 同 get_permission_mode
+            mode, plan = "prompt", True
+        count = 0
+        first_user_text: Optional[str] = None
+        if msg_entries:
+            uuid_map = {e[0]: e for e in msg_entries}
+            referenced = {e[1] for e in msg_entries if e[1]}
+            leaf_set = set(uuid_map) - referenced
+            if not leaf_set:
+                tip = msg_entries[-1]
+            else:
+                tip = msg_entries[-1]
+                for e in reversed(msg_entries):
+                    if e[0] in leaf_set:
+                        tip = e
+                        break
+            seen: set[str] = set()
+            cur = tip[0]
+            chain: list[tuple] = []
+            while cur:
+                if cur in seen:
+                    break
+                seen.add(cur)
+                entry = uuid_map.get(cur)
+                if entry is None:
+                    break
+                chain.append(entry)
+                cur = entry[1] or ""
+            chain.reverse()
+            count = len(chain)
+            if chain and chain[0][2] == "user":
+                first_user_text = chain[0][3]
+        return {"title": title, "count": count, "workdir": workdir,
+                "mode": mode, "plan": plan,
+                "provider_id": provider_id, "model_id": model_id,
+                "first_user_text": first_user_text, "archived": archived,
+                "pinned": pinned, "last_activity": last_activity,
+                "_has_model_record": has_model_record,
+                "_oldest_stream_ts": oldest_stream_ts}
+
+    def _get_session_meta_raw(self, session_id: str) -> dict:
+        """内部缓存通道: 返回含 _ 内部字段的原始元数据副本。"""
+        empty = self._empty_meta()
         file_path = self._session_path(session_id)
         try:
             st = file_path.stat()
@@ -642,62 +881,175 @@ class SessionStore:
         self._load_meta_cache()
         with self._meta_cache_lock:
             cached = self._meta_cache.get(session_id)
-            if cached and cached[0] == key:
-                return dict(cached[1])
-        title: Optional[str] = None
-        workdir: Optional[str] = None
-        mode: Optional[str] = None
-        plan = False
-        provider_id: Optional[str] = None
-        model_id: Optional[str] = None
-        archived = False
-        pinned = False
-        last_activity: float = 0.0   # 最后一条消息的落盘时间(epoch 秒)
-        msg_entries: list[StorageEntry] = []
-        for entry in self._read_entries(file_path):
-            if isinstance(entry, StorageEntry):
-                msg_entries.append(entry)
-                # 追加有序: 最后一条消息记录即最后对话活动。不用 mtime——
-                # 归档/改名也会写文件, 会把 mtime 污染成"被归档的时间"
-                try:
-                    last_activity = datetime.fromisoformat(entry.timestamp)\
-                        .timestamp()
-                except (ValueError, TypeError):
-                    pass
-            elif isinstance(entry, TitleRecord):
-                title = entry.title
-            elif isinstance(entry, WorkdirRecord):
-                workdir = entry.workdir
-            elif isinstance(entry, PermissionModeRecord):
-                mode, plan = entry.mode, bool(entry.plan)
-            elif isinstance(entry, ModelRecord):
-                provider_id, model_id = entry.provider_id, entry.model_id
-            elif isinstance(entry, ArchiveRecord):
-                archived = bool(entry.archived)
-            elif isinstance(entry, PinRecord):
-                pinned = bool(entry.pinned)
-        if mode in ("plan", "read-only"):   # 旧数据归一: 同 get_permission_mode
-            mode, plan = "prompt", True
-        count = 0
-        first_user_text: Optional[str] = None
-        if msg_entries:
-            chain = self._rebuild_chain(msg_entries)
-            count = len(chain)
-            first = chain[0].message
-            if first.get("role") == "user":
-                text = " ".join(
-                    b.get("text", "") for b in first.get("content", [])
-                    if isinstance(b, dict) and b.get("type") == "text").strip()
-                first_user_text = text or None
-        meta = {"title": title, "count": count, "workdir": workdir,
-                "mode": mode, "plan": plan,
-                "provider_id": provider_id, "model_id": model_id,
-                "first_user_text": first_user_text, "archived": archived,
-                "pinned": pinned, "last_activity": last_activity}
+            if (cached and cached[0] == key
+                    and self._meta_cache_complete(cached[2])):
+                return dict(cached[2])
+        # mtime 变了但 size 相同: 可能是复制/还原导致 mtime 变化, 用首尾
+        # 片段指纹确认内容未变; 命中则刷新 key（写回新 mtime）直接复用。
+        if (cached and cached[0][1] == key[1] and cached[1]
+                and self._meta_cache_complete(cached[2])):
+            fp = self._meta_fingerprint(file_path, key[1])
+            if fp is not None and fp == cached[1]:
+                with self._meta_cache_lock:
+                    self._meta_cache[session_id] = (key, fp, dict(cached[2]))
+                    self._meta_cache_dirty = True
+                return dict(cached[2])
+        meta = self._scan_session_meta(file_path)
+        fp = self._meta_fingerprint(file_path, key[1])
         with self._meta_cache_lock:
-            self._meta_cache[session_id] = (key, meta)
+            self._meta_cache[session_id] = (key, fp, meta)
             self._meta_cache_dirty = True
         return dict(meta)
+
+    def get_session_meta(self, session_id: str) -> dict:
+        """会话列表元数据: 单遍读盘一次提取 title/消息数/workdir/权限
+        模式/模型等。返回公开字段副本（不含内部缓存字段）。"""
+        return self._public_meta(self._get_session_meta_raw(session_id))
+
+    def peek_session_meta(self, session_id: str) -> Optional[dict]:
+        """只读已就绪缓存（不触发整文件扫描）; 不可用返回 None。
+        供渐进式首屏立即返回已缓存/已扫完的会话。"""
+        file_path = self._session_path(session_id)
+        try:
+            st = file_path.stat()
+        except OSError:
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        self._load_meta_cache()
+        with self._meta_cache_lock:
+            cached = self._meta_cache.get(session_id)
+        if (cached and cached[0] == key
+                and self._meta_cache_complete(cached[2])):
+            return self._public_meta(cached[2])
+        if (cached and cached[0][1] == key[1] and cached[1]
+                and self._meta_cache_complete(cached[2])):
+            fp = self._meta_fingerprint(file_path, key[1])
+            if fp is not None and fp == cached[1]:
+                with self._meta_cache_lock:
+                    self._meta_cache[session_id] = (key, fp, dict(cached[2]))
+                    self._meta_cache_dirty = True
+                return self._public_meta(cached[2])
+        return None
+
+    def session_has_model_record(self, session_id: str) -> bool:
+        """是否已有 ModelRecord（区分"无记录"与显式清空覆盖）。"""
+        return bool(self._get_session_meta_raw(session_id)
+                    .get("_has_model_record"))
+
+    # --- 渐进式元数据扫描（按 mtime 倒序后台填充缓存） ---
+
+    def list_sessions_by_mtime(self) -> list[str]:
+        """按文件 mtime 倒序（同时间按 id 倒序）列出会话 ID。"""
+        if not self._storage_dir.exists():
+            return []
+        entries: list[tuple[int, str]] = []
+        for p in self._storage_dir.glob("*.jsonl"):
+            try:
+                entries.append((p.stat().st_mtime_ns, p.stem))
+            except OSError:
+                continue
+        entries.sort(key=lambda it: (it[0], it[1]), reverse=True)
+        return [sid for _mt, sid in entries]
+
+    def start_meta_scan(self, ordered_ids: list[str]) -> None:
+        """确保后台扫描覆盖 ordered_ids（最近活跃在前）。已有扫描进行中
+        时把尚未排入的 ID 追加到队列; 空闲则起一个新扫描线程。"""
+        ids = list(dict.fromkeys(str(s) for s in ordered_ids if s))
+        if not ids:
+            with self._meta_scan_cond:
+                if not self._meta_scan_active:
+                    self.initial_meta_scan_done.set()
+            return
+        with self._meta_scan_cond:
+            if self._meta_scan_active:
+                added = False
+                for sid in ids:
+                    if sid not in self._meta_scan_seen:
+                        self._meta_scan_seen.add(sid)
+                        self._meta_scan_pending.append(sid)
+                        added = True
+                if added:
+                    self.initial_meta_scan_done.clear()
+                    self._meta_scan_cond.notify_all()
+                return
+            self._meta_scan_generation += 1
+            gen = self._meta_scan_generation
+            self._meta_scan_seen = set(ids)
+            self._meta_scan_pending = deque(ids)
+            self._meta_scan_active = True
+            self.initial_meta_scan_done.clear()
+            t = threading.Thread(target=self._meta_scan_worker, args=(gen,),
+                                 name="aulos-meta-scan", daemon=True)
+            self._meta_scan_thread = t
+            t.start()
+
+    def _meta_scan_worker(self, generation: Optional[int] = None) -> None:
+        try:
+            while True:
+                with self._meta_scan_cond:
+                    if not self._meta_scan_pending:
+                        self._meta_scan_active = False
+                        self._meta_scan_cond.notify_all()
+                        break
+                    sid = self._meta_scan_pending.popleft()
+                try:
+                    self.get_session_meta(sid)
+                except Exception as exc:
+                    print(f"[WARN] 会话元数据扫描失败 {sid}: {exc}")
+                with self._meta_scan_cond:
+                    self._meta_scan_progress_tick += 1
+                    self._meta_scan_cond.notify_all()
+        finally:
+            # 空闲与「初始扫描完成」信号必须同一临界区可见: 启动维护
+            # event.wait 首轮扫描信号, 若 set 晚于 active=False（如被
+            # flush 落盘拖住), 等待方可能在信号前被放行（竞态）。
+            with self._meta_scan_cond:
+                current = (generation is None
+                           or generation == self._meta_scan_generation)
+                if current and self._meta_scan_active:
+                    self._meta_scan_active = False
+                    self._meta_scan_cond.notify_all()
+                if current and not self._meta_scan_active:
+                    self.initial_meta_scan_done.set()
+            try:
+                self.flush_meta_cache()
+            except Exception:
+                pass
+
+    def meta_scan_active(self) -> bool:
+        with self._meta_scan_cond:
+            return self._meta_scan_active
+
+    def meta_scan_tick(self) -> int:
+        with self._meta_scan_cond:
+            return self._meta_scan_progress_tick
+
+    def wait_meta_scan_progress(self, timeout: float,
+                                seen_tick: Optional[int] = None) -> bool:
+        """等待一次扫描进度（完成一个会话）或超时; 返回期间是否有进度。"""
+        with self._meta_scan_cond:
+            tick = self._meta_scan_progress_tick
+            if seen_tick is not None and tick != seen_tick:
+                return True
+            if not self._meta_scan_active:
+                return False
+            self._meta_scan_cond.wait(timeout)
+            return (self._meta_scan_progress_tick != seen_tick
+                    if seen_tick is not None else True)
+
+    def wait_meta_scan_idle(self, timeout: Optional[float] = None) -> bool:
+        """等待后台扫描线程空闲; timeout=None 无限等。返回是否空闲。"""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self._meta_scan_cond:
+            while self._meta_scan_active:
+                if deadline is None:
+                    self._meta_scan_cond.wait()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    self._meta_scan_cond.wait(remaining)
+            return True
 
     def _session_path(self, session_id: str) -> Path:
         return self._storage_dir / f"{session_id}.jsonl"

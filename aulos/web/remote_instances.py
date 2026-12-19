@@ -677,6 +677,35 @@ def _sync_instances() -> list[RemoteInstance]:
     return instances
 
 
+def prewarm_remote_lists(instances: Optional[list[RemoteInstance]] = None
+                         ) -> None:
+    """预热各实例会话列表缓存（后台刷新, 不阻塞）。
+
+    健康监控周期与实例增改后调用: 首个 /api/sessions 到达时远端数据通常
+    已在缓存里, 或刷新任务在途由 remote_sessions_loading 告知前端轮询。"""
+    try:
+        insts = _sync_instances() if instances is None else instances
+    except Exception:
+        return
+    for inst in insts:
+        try:
+            _manager.cache_for(inst).get()
+        except Exception:
+            pass
+
+
+def remote_sessions_loading() -> bool:
+    """是否有远端实例处于首次会话列表拉取在途（前端据此轮询补齐）。"""
+    instances = _sync_instances()
+    for inst in instances:
+        cache = _manager.cache_for(inst)
+        task = cache._task
+        if (task is not None and not task.done()
+                and not cache.fetched_at and not cache.failed_at):
+            return True
+    return False
+
+
 def remote_sessions(wait_first: bool = False, timeout: float = 2.0) -> list:
     """合并所有实例的远端会话(各自缓存优先; 过期后台刷新)。"""
     instances = _sync_instances()
@@ -841,6 +870,7 @@ def create_instance(*, url, token, name=None) -> RemoteInstance:
     inst = RemoteInstance(iid, display, canonical, tok)
     _save_instances([*instances, inst])
     _sync_instances()
+    prewarm_remote_lists()
     return inst
 
 
@@ -876,6 +906,7 @@ def update_instance(instance_id: str, *, url=None, token=None,
     instances[idx] = inst
     _save_instances(instances)
     _sync_instances()
+    prewarm_remote_lists()
     return inst
 
 
@@ -983,6 +1014,7 @@ async def _monitor_loop() -> None:
         try:
             instances = _sync_instances()
             if instances:
+                prewarm_remote_lists(instances)
                 await asyncio.gather(
                     *(_manager.health.probe(i, force=True) for i in instances),
                     return_exceptions=True)

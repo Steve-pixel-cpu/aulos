@@ -146,3 +146,25 @@ def test_legacy_session_without_streams(store):
     _append_ok_session(store, "s6")
     assert store.get_subagent_streams("s6") == {}
     assert store.prune_subagent_streams("s6", retention_days=7) is False
+
+def test_prune_judges_via_lightweight_meta_not_read_entries(store, monkeypatch):
+    """20261220: prune 的超期判断走元数据缓存轻量扫描, 不再整文件
+    Pydantic 解析（_read_entries 被炸掉也能正确裁剪）。"""
+    _append_ok_session(store, "s7")
+    path = store._session_path("s7")
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat()
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(SubagentStreamRecord(
+            agent_id="old1",
+            events=[{"type": "user_message", "text": "老流"}],
+            ok=True, duration_s=1.0,
+            timestamp=old_ts).model_dump()) + "\n")
+
+    def boom(_path):
+        raise AssertionError("prune 判断不应触发 _read_entries 整文件解析")
+
+    monkeypatch.setattr(store, "_read_entries", boom)
+    assert store.prune_subagent_streams("s7", retention_days=7) is True
+    monkeypatch.undo()   # 后续读路径不受 boom 限制
+    assert store.get_subagent_streams("s7") == {}
+    assert store.get_permission_mode("s7") == ("prompt", False)

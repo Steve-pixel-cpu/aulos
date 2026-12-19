@@ -1153,7 +1153,10 @@ def _backfill_session_models() -> int:
         return 0   # 全局无效: 维持跟随语义, 不落垃圾记录
     n = 0
     for sid in store.list_sessions():
-        if store.get_model(sid) == (None, None):
+        # 复用元数据缓存的 _has_model_record: 区分「无记录」与「显式清空
+        # 覆盖」（有 ModelRecord 但 model_id=None 表示用户主动跟随全局, 不
+        # 应被启动回填改写成 active）
+        if not store.session_has_model_record(sid):
             store.set_model(sid, str(active["provider"]), str(active["model"]))
             n += 1
     return n
@@ -2185,13 +2188,20 @@ async def api_post_bg(request: dict):
     return {"ok": True, "ver": _bg_ver()}
 
 
+_PARTIAL_SCAN_WAIT = 0.35   # 渐进列表首次请求等待首个会话可用的上限(秒)
+
+
 @app.get("/api/sessions")
-def api_list_sessions():
+def api_list_sessions(partial: bool = False):
     # 同步 def（不是 async def）: 冷启动首次列表要整库解析 250+ 个 JSONL
     # （真实库 184MB ≈ 2.7s）。async def 里跑同步 IO 会卡住整个事件循环——
     # 首屏期间 WS/静态资源/其他接口全排队; 走线程池则只占一个工作线程。
-    active = _provider_cfg.get("active") or {}
-
+    #
+    # partial=1: 渐进式首屏——按文件 mtime 倒序触发后台轻量元数据扫描,
+    # 只返回本次已经就绪的会话 + sessions_loading 标记; 前端短间隔轮询
+    # 直到补齐。默认全量模式保持原契约（返回完整列表, 无 loading）。
+    # 远端实例列表不再同步等首次拉取（wait_first=False）, 缓存命中直接
+    # 合并、未命中后台刷新并由 remote_loading 告知前端轮询补齐。
     def _mode_name_for(sid: str, meta: dict) -> str:
         """列表回显的会话权限模式: 存活会话取运行值, 否则取持久值,
         再否则全局默认——前端下拉框据此跟随各会话, 不再停留在上一个会话的值。"""
@@ -2225,15 +2235,8 @@ def api_list_sessions():
             return (live.model_provider, live.model_id)
         return (meta["provider_id"], meta["model_id"])
 
-    on_disk = set(store.list_sessions())
-    # 已落盘的会话由 store 覆盖，pending 里不再需要；未落盘的保持 pending
-    _pending_sessions.difference_update(on_disk)
-    items = []
-    for sid in on_disk:
-        # 单遍读盘: 命名/消息数/工作目录/持久模式/模型一次取齐, 不再逐
-        # 字段整文件解析（会话库一大, 旧写法每次列表读几十 MB）
-        meta = store.get_session_meta(sid)
-        items.append({
+    def _disk_item(sid: str, meta: dict) -> dict:
+        return {
             "id": sid,
             # 兜底回填: 打断/异常/排队跳过等路径漏掉的命名, 在列表读取时
             # 一次性补齐（截断首条用户消息; 无文本则维持 UNTITLED）
@@ -2253,7 +2256,47 @@ def api_list_sessions():
             "thinking_level": _session_thinking(sid),
             "model_provider": _session_model(sid, meta)[0],
             "model_id": _session_model(sid, meta)[1],
-        })
+        }
+
+    sessions_loading = False
+    if partial:
+        ordered_all = store.list_sessions_by_mtime()
+        store.start_meta_scan(ordered_all)
+        metas: dict[str, dict] = {}
+        unresolved = list(ordered_all)
+        if unresolved:
+            deadline = time.monotonic() + _PARTIAL_SCAN_WAIT
+            while True:
+                still: list[str] = []
+                for sid in unresolved:
+                    meta = store.peek_session_meta(sid)
+                    if meta is None:
+                        still.append(sid)
+                    else:
+                        metas[sid] = meta
+                unresolved = still
+                if metas or not unresolved:
+                    break
+                if not store.meta_scan_active():
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                tick = store.meta_scan_tick()
+                store.wait_meta_scan_progress(min(remaining, 0.05), tick)
+        on_disk = set(ordered_all)
+        ordered = [sid for sid in ordered_all if sid in metas]
+        sessions_loading = len(metas) < len(ordered_all)
+    else:
+        ordered_all = store.list_sessions()
+        on_disk = set(ordered_all)
+        # 单遍读盘: 命名/消息数/工作目录/持久模式/模型一次取齐, 不再逐
+        # 字段整文件解析（会话库一大, 旧写法每次列表读几十 MB）
+        metas = {sid: store.get_session_meta(sid) for sid in ordered_all}
+        ordered = ordered_all
+    # 已落盘的会话由 store 覆盖，pending 里不再需要；未落盘的保持 pending
+    _pending_sessions.difference_update(on_disk)
+    items = [_disk_item(sid, metas[sid]) for sid in ordered]
     for sid in _pending_sessions:
         meta = store.get_session_meta(sid)   # 未落盘: 全默认值, 仅一次 stat
         items.append({"id": sid, "title": _untitled(), "message_count": 0,
@@ -2268,8 +2311,15 @@ def api_list_sessions():
     # 语义都是最近活跃而非最新创建), id 作同秒创建的兜底; pending(mtime=0)沉底
     items.sort(key=lambda item: (item["mtime"], item["id"]), reverse=True)
     # 远程实例联邦: 各实例远端会话带命名空间 id(remote:<iid>:<raw>)合并进
-    # 同一响应, 多实例同 raw id 不冲突; 本地条目 id 永不撞命名空间
-    items.extend(remote.remote_sessions(wait_first=True))
+    # 同一响应, 多实例同 raw id 不冲突; 本地条目 id 永不撞命名空间。
+    # 不在此处阻塞等首次远端拉取: 应先让本地首屏出图, 远端由缓存/后台刷新
+    # 与前端轮询补齐（存在 remote_loading 标记）。
+    items.extend(remote.remote_sessions(wait_first=False))
+    remote_loading = False
+    try:
+        remote_loading = bool(remote.remote_sessions_loading())
+    except Exception:
+        remote_loading = False
     # 防抖排序: mtime 主键不变; 同 mtime 时本地条目恒排远端之前(reverse
     # 降序下 remote 后缀取值更大=沉后), 杜绝两侧并列条目在多次响应间翻转
     items.sort(key=lambda item: (item["mtime"],
@@ -2277,7 +2327,9 @@ def api_list_sessions():
                                  item["id"]), reverse=True)
     store.flush_meta_cache()   # 下次启动免去 250+ 会话整文件重解析
     return {"sessions": items,
-            "remote_instances": remote.remote_instance_summaries()}
+            "remote_instances": remote.remote_instance_summaries(),
+            "sessions_loading": bool(sessions_loading),
+            "remote_loading": bool(remote_loading)}
 
 
 @app.post("/api/sessions")
@@ -2923,16 +2975,30 @@ def _startup_stream_prune() -> None:
         pass
 
 
+_STARTUP_SCAN_WAIT_TIMEOUT = 15.0   # 等待首轮元数据扫描完成的兜底上限(秒)
+
+
 def _run_startup_maintenance_jobs() -> None:
     """孤儿对账 + 模型回填 + 子代理流裁剪: 三项都是幂等、可并发的维护。
 
     以前挂在 startup 事件里同步跑: 每个会话要整文件读 JSONL, 250 个会话
     (约 184MB) 实测 2~3s, uvicorn 的 "Application startup complete" 一直
-    等着, 首屏白白延后。20261215 起交给后台线程, 并先等 2.5s 让
-    /api/sessions 把首屏数据读完, 避免抢磁盘。写路径已有 _append_lock 与
-    os.replace 原子替换, 与读请求并发安全。"""
-    import time
-    time.sleep(2.5)
+    等着, 首屏白白延后。20261215 起交给后台线程, 但此前固定 sleep(2.5)
+    是盲等: 慢机首屏扫描还没完就开始回填/裁剪抢磁盘, 快机又白等。
+    20261220 改为等待首轮轻量元数据扫描的完成信号（无会话/已完成立即
+    继续, 超时兜底继续）, 之后 backfill/prune 复用元数据缓存不再重解析。
+    写路径已有 _append_lock 与 os.replace 原子替换, 与读请求并发安全。"""
+    try:
+        if not store.initial_meta_scan_done.is_set():
+            ordered = store.list_sessions_by_mtime()
+            if ordered:
+                store.start_meta_scan(ordered)
+                if not store.initial_meta_scan_done.wait(
+                        _STARTUP_SCAN_WAIT_TIMEOUT):
+                    print("[aulos] 会话元数据首轮扫描超时, 启动维护先继续",
+                          flush=True)
+    except Exception as exc:
+        print(f"[aulos] 启动维护等待首轮扫描跳过: {exc}", flush=True)
     for job in (_reconcile_orphan_agents, _startup_backfill_models,
                 _startup_stream_prune):
         try:

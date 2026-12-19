@@ -1222,3 +1222,78 @@ def test_host_resolution(monkeypatch):
     assert _resolve_host([]) == "0.0.0.0"
     monkeypatch.delenv("AULOS_HOST")
     assert _resolve_host([]) == "127.0.0.1"
+
+# ------------------------------------------------------------
+# 20261220: 远端列表预温 / 首次拉取 loading 标记 / 列表非阻塞
+# ------------------------------------------------------------
+
+def test_remote_sessions_loading_first_fetch_in_flight(tmp_path):
+    """首次拉取在途(无 fetched_at/failed_at 且任务未完成)→ True;
+    拉取完成或无实例 → False。"""
+    _seed_one(tmp_path)
+    insts = ri._sync_instances()
+    assert len(insts) == 1
+    cache = ri._manager.cache_for(insts[0])
+
+    class _NeverDone:
+        def done(self):
+            return False
+
+    cache._task = _NeverDone()
+    cache.fetched_at = 0.0
+    cache.failed_at = 0.0
+    assert ri.remote_sessions_loading() is True
+
+    cache.fetched_at = 1.0   # 已成功拉过一轮: 不再算首次在途
+    assert ri.remote_sessions_loading() is False
+
+    ri.reset_state()
+    assert ri.remote_sessions_loading() is False, "无实例时恒为 False"
+
+
+def test_prewarm_remote_lists_triggers_cache_get(monkeypatch):
+    """预热遍历实例触发 cache.get(); 单实例异常静默不外泄。"""
+    inst = RemoteInstance(id="n1", name="N", url="http://n1.test", token="t")
+    gets = []
+
+    class FakeCache:
+        def get(self):
+            gets.append(inst.id)
+            return []
+
+    class Boom:
+        def get(self):
+            raise RuntimeError("refresh failed")
+
+    monkeypatch.setattr(type(ri._manager), "cache_for",
+                        lambda self, i: FakeCache())
+    ri.prewarm_remote_lists([inst])
+    assert gets == ["n1"]
+
+    monkeypatch.setattr(type(ri._manager), "cache_for",
+                        lambda self, i: Boom())
+    ri.prewarm_remote_lists([inst])   # 不抛
+
+
+def test_server_sessions_partial_no_wait_and_loading_flag(client, monkeypatch):
+    """/api/sessions(partial 与默认)不再同步等远端首拉(wait_first=False),
+    并带 remote_loading 标记供前端轮询补齐。"""
+    wait_args = []
+
+    def fake_remote_sessions(*, wait_first=False, timeout=2.0):
+        wait_args.append(wait_first)
+        return []
+
+    monkeypatch.setattr(ri, "remote_sessions", fake_remote_sessions)
+    monkeypatch.setattr(ri, "remote_sessions_loading", lambda: True)
+
+    data = client.get("/api/sessions?partial=1").json()
+    assert data["remote_loading"] is True
+    assert wait_args == [False], "partial 列表不得阻塞等远端首拉"
+
+    full = client.get("/api/sessions").json()
+    assert full["remote_loading"] is True
+    assert wait_args == [False, False], "默认列表同样非阻塞"
+
+    monkeypatch.setattr(ri, "remote_sessions_loading", lambda: False)
+    assert client.get("/api/sessions").json()["remote_loading"] is False

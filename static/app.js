@@ -28,6 +28,9 @@ const $ = id => document.getElementById(id);
 const state = {
   sessionId: null,          // 当前"可见"的会话 id（null = 草稿/无）
   sessions: [],             // 全量会话列表（loadSessions 填充）
+  sessionsLoaded: false,    // 首次列表响应已到达（渐进首屏加载态判定）
+  sessionsLoading: false,   // 本地会话元数据仍在后台渐进扫描（自动轮询补齐）
+  remoteLoading: false,     // 远端实例首次会话列表在后台拉取（不阻塞本地首屏）
   sideTab: "project",       // 侧栏列表模式: project | group
   archiveView: false,       // 归档视图开关（不持久化, 刷新回主列表）
   draft: false,             // 草稿态: 已点"新建"但还没发首条消息（不建条目）
@@ -4134,19 +4137,44 @@ window.addEventListener("storage", (e) => {
  * ============================================================ */
 (async function init() {
   prefetchBg();   // 先于 settings: 用本地版本号并行预取壁纸/视频, 消除切换等待
-  await loadSettings();
-  await loadSessions();
-  refreshSkillCache();   // 斜杠补全数据源: 预取一次（cwd 视图; 切会话后按需重拉）
+  // 首屏解耦: 设置与会话列表并行拉取, 互不等待; 侧栏先出加载态再渐进补齐。
+  // app.js 在 index.html 中先于 sidebar.js defer 求值——必须等全部 defer
+  // 脚本执行完（DOMContentLoaded / 下一个宏任务）再调用 sidebar.js 定义的
+  // renderSessionList/loadSessions, 否则浏览器里会 ReferenceError。
+  const settingsReady = loadSettings();
+  await new Promise(resolve => {
+    if (document.readyState === "complete") setTimeout(resolve, 0);
+    else document.addEventListener("DOMContentLoaded", resolve, { once: true });
+  });
+  try { renderSessionList(); } catch (e) {}   // 立即显示侧栏加载态
+  const listReady = loadSessions();            // 不等 settings, 先拉列表
   // 恢复上次关闭时的对话: selectSession 会把当前会话写入 xc-cur-session,
   // 启动时优先精确恢复它; 记录已失效(被删/仅桌宠)则回退列表第一条——
   // 列表已按最近活跃倒序, 第一条即最近对话过的会话。
   // 桌宠专属会话要跳过——它不在任务列表里, 却常常是最新(悬浮输入框一直
-  // 在用), 不跳过的话每次重启都自动打开它
+  // 在用), 不跳过的话每次重启都自动打开它。
+  // 渐进首屏: 等上次会话出现在列表里, 或本地元数据扫描完成（期间首批
+  // 已出图, 用户也可直接点选; 这里只在用户还没选任何会话时才自动选择）。
   const lastSid = localStorage.getItem("xc-cur-session");
-  const last = lastSid && state.sessions.find(s => s.id === lastSid && s.id !== petTaskSidSaved());
-  const first = last || state.sessions.find(s => s.id !== petTaskSidSaved());
-  if (first) await selectSession(first.id);
-  else startDraft();
+  const petSid = typeof petTaskSidSaved === "function" ? petTaskSidSaved() : "";
+  const wantLast = !!(lastSid && lastSid !== petSid);
+  const sessionsSettled = typeof waitForSessions === "function"
+    ? waitForSessions(() => {
+        if (!state.sessionsLoaded) return false;
+        if (!state.sessionsLoading) return true;
+        if (wantLast) return state.sessions.some(s => s.id === lastSid);
+        return state.sessions.some(s => !s.remote && s.id !== petSid);
+      })
+    : listReady;
+  await Promise.all([settingsReady, sessionsSettled, listReady]);
+  refreshSkillCache();   // 斜杠补全数据源: 预取一次（cwd 视图; 切会话后按需重拉）
+  if (!state.sessionId && !state.draft) {
+    const last = wantLast
+      && state.sessions.find(s => s.id === lastSid && s.id !== petSid);
+    const first = last || state.sessions.find(s => s.id !== petSid);
+    if (first) await selectSession(first.id);
+    else startDraft();
+  }
   if (state.configured === false) openOnboarding();   // 首次使用: 先引导配置供应商
   $("input").focus();
   initUpdateCheck();   // 桌面壳: 静默检查更新（浏览器/源码运行无桥, 内部直接跳过）
