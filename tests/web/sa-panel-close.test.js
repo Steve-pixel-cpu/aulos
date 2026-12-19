@@ -49,6 +49,12 @@ test("面板 ✕: 关面板并对运行中 worker 发 cancel", async () => {
   assert.match(posts[0][0],
     /\/api\/sessions\/sp1\/agents\/agP\/cancel$/, "cancel 路径正确");
   assert.equal(posts[0][1], "POST");
+  // UI 立即止血: 状态行当场停住(不等终态信封——remote 404 时信封永不来)
+  const runP = st.runs["sp1"];
+  const cP = runP && runP.subagents ? runP.subagents.agP : null;
+  assert.equal(cP.dataset.state, "run", "真正状态仍由 done 翻转");
+  assert.match(cP.querySelector(".tstate").textContent, /已中断/,
+               "思考滚动当场停住");
 });
 
 test("面板 ✕: 已终态的 worker 不发 cancel", async () => {

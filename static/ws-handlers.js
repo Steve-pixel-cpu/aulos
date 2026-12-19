@@ -1517,10 +1517,18 @@ function closeSaPanel(opts) {
   // 换个地方看, 不是要杀掉它。
   if (agentId && !(opts && opts.skipCancel) &&
       card && card.dataset.state === "run") {
+    // UI 立即止血: 关面板即视为用户要它停——思考滚动/转圈当场停住,
+    // 不等终态信封(远端实例未升级时 cancel 404, 信封永远不来,
+    // 面板关了思考还在滚——20261219 remote 现场)。真正的状态翻转
+    // 仍以 done 信封/回放 ok 为准, 这里只是视觉收口。
+    card._saCurTool = null;
+    const stEl = card.querySelector(".tstate");
+    if (stEl) stEl.textContent = t("ws_handlers.035");   // 已中断
+    if (typeof saRenderLiveBar === "function") saRenderLiveBar();
     fetch(`/api/sessions/${state.sessionId}/agents/${agentId}/cancel`,
           { method: "POST" }).then(r => {
       if (!r.ok) console.warn("[sa-panel] cancel failed:", r.status,
-                              r.status === 404 ? "— restart needed" : "");
+                              r.status === 404 ? "— remote instance needs upgrade" : "");
     }).catch(() => {});
   }
 }
