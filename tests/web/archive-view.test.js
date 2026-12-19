@@ -17,7 +17,7 @@ function sess(id, { archived = false, workdir = null, title = null } = {}) {
 
 /* loadApp 后: fetch 桩记调用; GET /api/sessions 返回给定会话,
    经真实 loadSessions 灌入 state（顶层数据通道, 零旁路） */
-async function bootWith(sessions, fetchCalls) {
+async function bootWith(sessions, fetchCalls, flags = {}) {
   const { window } = loadApp();
   /* 桩掉 WebSocket: loadSessions 成功 → init 自动 selectSession → connectWs。
    * 不桩的话 jsdom 会真实 TCP 连 127.0.0.1:8000, 失败后 scheduleReconnect
@@ -33,7 +33,9 @@ async function bootWith(sessions, fetchCalls) {
     const isList = String(url).includes("/api/sessions")
       && !(opt.method && opt.method !== "GET")
       && !String(url).includes("search");
-    return { ok: true, json: async () => isList ? { sessions } : { ok: true, archived: 1, skipped_busy: 0 } };
+    return { ok: true, json: async () => isList
+      ? { sessions: [...sessions], ...flags }
+      : { ok: true, archived: 1, skipped_busy: 0, deleted: [] } };
   };
   await window.eval("loadSessions()");
   window.renderSessionList();
@@ -211,6 +213,31 @@ test("排序方式: 弹层两档, 选更新时间按 mtime 排序并持久化", 
   assert.equal(w.localStorage.getItem("xc-archive-sort"), "updated");
 });
 
+test("本地列表未就绪时禁用归档删除菜单，局部列表也不得直接发起删除", async () => {
+  const more = w => w.document.querySelector('.archived-tools [data-tip="更多操作"]');
+  const { window } = loadApp();
+  window.setArchiveView(true);
+  assert.equal(more(window).disabled, true, "首个列表响应尚未返回");
+  window.close();
+
+  const calls = [];
+  const flags = { sessions_loading: true };
+  const w = await bootWith([sess("partial", { archived: true })], calls, flags);
+  w.setArchiveView(true);
+  assert.equal(more(w).disabled, true, "本地扫描尚未结束");
+  let prompts = 0;
+  w.confirmDialog = async () => { prompts++; return true; };
+  await w.deleteAllArchived();
+  assert.equal(prompts, 0);
+  assert.ok(!calls.some(c => c.url.includes("batch-delete")));
+
+  flags.sessions_loading = false;
+  flags.remote_loading = true;
+  await w.loadSessions();
+  assert.equal(more(w).disabled, false, "远端仍在加载不影响本地归档");
+  w.close();
+});
+
 test("…菜单: 显示归档计数, 全部删除走确认框 + batch-delete-archived", async () => {
   const calls = [];
   const w = await bootWith([sess("keep"), sess("old", { archived: true })], calls);
@@ -238,6 +265,36 @@ test("…菜单: 显示归档计数, 全部删除走确认框 + batch-delete-arc
   await new Promise(r => setTimeout(r, 0));
   const hit = calls.find(c => c.url.includes("batch-delete-archived"));
   assert.ok(hit, "确认后应发批量删除请求");
+  assert.equal(hit.opt.method, "POST");
+  assert.equal(hit.opt.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(hit.opt.body), { session_ids: ["old"] });
+});
+
+test("全部删除只计算本地归档，确认框打开后新增的归档不在删除范围内", async () => {
+  const calls = [];
+  const sessions = [
+    sess("local", { archived: true }),
+    { ...sess("remote:box:old", { archived: true }), remote: true, instance_id: "box" },
+    sess("active"),
+  ];
+  const w = await bootWith(sessions, calls);
+  w.setArchiveView(true);
+  w.document.querySelector('.archived-tools [data-tip="更多操作"]').click();
+  assert.match(w.document.querySelector(".dd-pop .dd-head").textContent, /^1 个归档任务/);
+  const confirm = Promise.withResolvers();
+  let prompt;
+  w.confirmDialog = message => { prompt = message; return confirm.promise; };
+  w.document.querySelector(".dd-pop .dd-opt.danger").click();
+  assert.match(prompt, /永久删除 1 个归档会话/);
+  sessions.push(sess("later", { archived: true }));
+  await w.loadSessions();
+  assert.ok(listHtml(w).includes(">later<"), "弹窗等待期间已刷新列表");
+  assert.ok(!calls.some(c => c.url.includes("batch-delete")));
+  confirm.resolve(true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const posts = calls.filter(c => c.url.includes("batch-delete-archived"));
+  assert.equal(posts.length, 1);
+  assert.deepEqual(JSON.parse(posts[0].opt.body), { session_ids: ["local"] });
 });
 
 test("session_unarchived 事件: 触发 /api/sessions 拉取刷新", async () => {

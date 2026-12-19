@@ -203,6 +203,34 @@ class TestArchiveEndpoint:
 
 
 class TestBatchArchiveEndpoint:
+    def test_batch_delete_only_confirmed_still_archived_sessions(self, archive_client):
+        client, store = archive_client
+        for sid in ("confirmed", "new", "restored"):
+            add_msg(store, sid, "user", "hi")
+            store.archive_session(sid, True)
+        # 用户确认期间，另有会话被归档，原来选中的会话也可能已恢复。
+        store.archive_session("restored", False)
+        ids = ["confirmed", "confirmed", "restored", "gone", "remote:peer:new"]
+        response = client.post("/api/sessions/batch-delete-archived",
+                               json={"session_ids": ids})
+        assert response.status_code == 200
+        assert response.json() == {"deleted": ["confirmed"], "skipped_busy": 0}
+        assert set(store.list_sessions()) == {"new", "restored"}
+
+    @pytest.mark.parametrize("body, expected", [
+        ('{"session_ids":[]}', 200), ('{"session_ids":"old"}', 422),
+        ('{"session_ids":["old",1]}', 422), ("{}", 422), ("null", 422),
+    ])
+    def test_batch_delete_empty_or_invalid_snapshot_never_deletes_all(
+            self, archive_client, body, expected):
+        client, store = archive_client
+        add_msg(store, "old", "user", "hi")
+        store.archive_session("old", True)
+        response = client.post("/api/sessions/batch-delete-archived", content=body,
+                               headers={"Content-Type": "application/json"})
+        assert response.status_code == expected
+        assert store.list_sessions() == ["old"]
+
     def test_batch_delete_all_archived(self, archive_client):
         """全部删除: 只删已归档会话; busy 的归档会话跳过并计数, 未归档不碰。"""
         client, store = archive_client

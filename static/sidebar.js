@@ -269,16 +269,25 @@ async function batchArchive(days) {
   }
 }
 
-/* 全部删除归档任务: 危险操作, confirmDialog 后走批量删除接口 */
+function localArchivedIds() {
+  return state.sessions.filter(s => !s.remote && s.archived).map(s => s.id);
+}
+
+/* 只删除确认时看到的本地归档。轮询或其他窗口在弹窗期间新增的归档不在本次范围内。 */
 async function deleteAllArchived() {
-  const n = state.sessions.filter(s => s.archived).length;
-  if (!n) { toast(t("sidebar.020")); return; }
+  if (!state.sessionsLoaded || state.sessionsLoading) return;
+  const sessionIds = localArchivedIds();
+  if (!sessionIds.length) { toast(t("sidebar.020")); return; }
   const ok = await confirmDialog(
-    t("sidebar.021", { p0: n }),
+    t("sidebar.021", { p0: sessionIds.length }),
     { title: t("sidebar.022"), okText: t("sidebar.023"), danger: true });
   if (!ok) return;
   try {
-    const r = await fetch("/api/sessions/batch-delete-archived", { method: "POST" });
+    const r = await fetch("/api/sessions/batch-delete-archived", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_ids: sessionIds }),
+    });
     if (!r.ok) {
       const err = await r.json().catch(() => ({}));
       throw new Error(err.detail || r.status);
@@ -655,10 +664,11 @@ function renderSessionList() {
     };
     /* …菜单: 全部删除 */
     const more = mkBtn(t("sidebar.050"), MORE_SMALL_SVG);
+    more.disabled = !state.sessionsLoaded || state.sessionsLoading;
     more.onclick = ev => {
       ev.stopPropagation();
       if (more._pop) { more._pop.close(); more._pop = null; return; }   // 再点 = 关
-      const n = state.sessions.filter(s => !s.remote && s.archived).length;
+      const n = localArchivedIds().length;
       const pop = anchoredPop(more, "dd-pop");
       more._pop = pop;
       const origClose = pop.close;
@@ -670,6 +680,7 @@ function renderSessionList() {
       const del = document.createElement("button");
       del.type = "button";
       del.className = "dd-opt danger";
+      del.disabled = !n;
       del.innerHTML = '<span class="dd-ico">' + TRASH_SMALL_SVG + '</span><span class="dd-txt"></span>';
       del.querySelector(".dd-txt").textContent = t("sidebar.052");
       del.onclick = () => { pop.close(); deleteAllArchived(); };

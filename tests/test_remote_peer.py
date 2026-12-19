@@ -308,7 +308,12 @@ def _ping_stub_app():
     async def sessions(request):
         assert request.headers.get("x-aulos-token") == "tok"
         captured["sessions_token"] = request.headers.get("x-aulos-token")
-        return web.json_response({"sessions": [{"id": "a"}, {"id": "b"}]})
+        captured["local_only"] = request.query.get("local_only")
+        # 旧实例忽略 local_only，计数也应排除它聚合的其他实例。
+        return web.json_response({"sessions": [
+            {"id": "a"}, {"id": "b"}, {"id": "remote:other:c"},
+            {"id": "d", "remote": True},
+        ]})
 
     app = web.Application()
     app.router.add_get("/api/ping", ping)
@@ -336,6 +341,7 @@ def test_probe_state_machine():
             rep = await ri.probe_instance(inst("tok"), timeout=2.0, fetch_count=True)
             assert rep.state == HealthState.HEALTHY and rep.session_count == 2
             assert captured["sessions_token"] == "tok"
+            assert captured["local_only"] == "1"
 
             for tok in ("forbidden", "unauthorized"):
                 rep = await ri.probe_instance(inst(tok), timeout=2.0)
@@ -425,8 +431,9 @@ def _echo_stub_app(token="tok"):
     async def handler(request):
         if request.path == "/api/sessions/search":
             assert request.headers.get("x-aulos-token") == token
-            captured.append({"path": request.path, "q": request.query.get("q")})
-            return web.json_response({"raw1": [{"title": "hit"}]})
+            captured.append({"path": request.path, "query": dict(request.query)})
+            return web.json_response({"raw1": [{"title": "hit"}],
+                                      "remote:other:raw2": [{"title": "nested"}]})
         assert request.headers.get("x-aulos-token") == token, "token 未携带"
         body = await request.text()
         captured.append({
@@ -501,7 +508,8 @@ def test_search_remote_sessions_namespaces_and_skips_unreachable(tmp_path):
                 make_remote_sid("one", "raw1"): [{"title": "hit"}],
                 make_remote_sid("two", "raw1"): [{"title": "hit"}],
             }
-            assert cap1[-1]["q"] == "hello" and cap2[-1]["q"] == "hello"
+            assert cap1[-1]["query"] == cap2[-1]["query"] == {
+                "q": "hello", "local_only": "1"}
         finally:
             await ts1.close()
             await ts2.close()
@@ -632,6 +640,16 @@ def test_relay_ws_unknown_session_closes_1013():
     run_async(_run)
 
 
+def test_ws_unknown_instance_never_creates_local_session(client):
+    """删除实例后，浏览器重连原远端会话不能进入本机的工作目录。"""
+    sid = make_remote_sid("removed", REMOTE_SID)
+    with client.websocket_connect(f"/ws/{sid}") as ws:
+        message = ws.receive()
+        assert message["type"] == "websocket.close"
+        assert message["code"] == 1013
+    assert sid not in server._sessions
+
+
 # ------------------------------------------------------------
 # 列表缓存 / 管理器配置变更重置
 # ------------------------------------------------------------
@@ -682,6 +700,34 @@ def test_instance_cache_namespaces_reconciles_and_preserves_ref():
             assert cache.items[0]["title"] == "two"
         finally:
             await ts.close()
+    run_async(_run)
+
+
+def test_reciprocal_peers_do_not_multiply_sessions():
+    """两台机器互相添加，模拟旧端总会返回本地会话和上一轮聚合结果。"""
+    async def _run():
+        caches = {}
+
+        async def sessions(request):
+            assert request.query.get("local_only") == "1"
+            node = request.match_info["node"]
+            return web.json_response({"sessions": [
+                {"id": node}, *caches[node].items,
+                {"id": "remote:legacy:nested"}, {"id": "other", "remote": True},
+            ]})
+
+        app = web.Application()
+        app.router.add_get("/{node}/api/sessions", sessions)
+        async with AioTestServer(app) as ts:
+            for node, peer in (("a", "b"), ("b", "a")):
+                inst = RemoteInstance(peer, peer, str(ts.make_url(f"/{peer}")), "tok")
+                caches[node] = ri._InstanceCache(inst)
+            for _ in range(3):
+                for node, peer in (("a", "b"), ("b", "a")):
+                    await caches[node]._refresh()
+                    assert [row["id"] for row in caches[node].items] == [
+                        make_remote_sid(peer, peer)]
+
     run_async(_run)
 
 
@@ -1103,6 +1149,29 @@ def test_server_sessions_list_merges_remote_metadata(client, monkeypatch, _iso_r
     assert meta["has_token"] is True and "\"token\"" not in data
     assert "\"tok\"" not in json.dumps(data)
     assert meta["health"]["state"] == "unknown"
+
+
+def test_local_only_list_and_search_never_contact_peers(client, monkeypatch, tmp_path):
+    """收到对端的列表和搜索请求时，即使已配置对端也不能继续转发。"""
+    import aulos.search_index as search_index
+
+    _seed_one(tmp_path)
+    server._pending_sessions.add(LOCAL_SID)
+    hits = {LOCAL_SID: [{"title": "needle"}]}
+    monkeypatch.setattr(search_index, "search_sessions_fts", lambda store, q: hits)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("local_only 请求不应访问远程实例")
+
+    for name in ("remote_sessions", "remote_sessions_loading",
+                 "remote_instance_summaries", "search_remote_sessions"):
+        monkeypatch.setattr(ri, name, unexpected)
+
+    data = client.get("/api/sessions?local_only=1").json()
+    assert [item["id"] for item in data["sessions"]] == [LOCAL_SID]
+    assert data["remote_instances"] == []
+    assert data["remote_loading"] is False
+    assert client.get("/api/sessions/search?q=needle&local_only=1").json() == hits
 
 
 def test_server_session_routes_proxy_by_namespaced_id(client, captured_session_proxy,

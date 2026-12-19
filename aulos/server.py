@@ -2192,7 +2192,7 @@ _PARTIAL_SCAN_WAIT = 0.35   # 渐进列表首次请求等待首个会话可用�
 
 
 @app.get("/api/sessions")
-def api_list_sessions(partial: bool = False):
+def api_list_sessions(partial: bool = False, local_only: bool = False):
     # 同步 def（不是 async def）: 冷启动首次列表要整库解析 250+ 个 JSONL
     # （真实库 184MB ≈ 2.7s）。async def 里跑同步 IO 会卡住整个事件循环——
     # 首屏期间 WS/静态资源/其他接口全排队; 走线程池则只占一个工作线程。
@@ -2314,12 +2314,12 @@ def api_list_sessions(partial: bool = False):
     # 同一响应, 多实例同 raw id 不冲突; 本地条目 id 永不撞命名空间。
     # 不在此处阻塞等首次远端拉取: 应先让本地首屏出图, 远端由缓存/后台刷新
     # 与前端轮询补齐（存在 remote_loading 标记）。
-    items.extend(remote.remote_sessions(wait_first=False))
+    # 实例之间只取本地数据。互相添加时不能再次聚合对方的会话。
     remote_loading = False
-    try:
-        remote_loading = bool(remote.remote_sessions_loading())
-    except Exception:
-        remote_loading = False
+    if not local_only:
+        items.extend(remote.remote_sessions(wait_first=False))
+        with suppress(Exception):
+            remote_loading = bool(remote.remote_sessions_loading())
     # 防抖排序: mtime 主键不变; 同 mtime 时本地条目恒排远端之前(reverse
     # 降序下 remote 后缀取值更大=沉后), 杜绝两侧并列条目在多次响应间翻转
     items.sort(key=lambda item: (item["mtime"],
@@ -2327,7 +2327,7 @@ def api_list_sessions(partial: bool = False):
                                  item["id"]), reverse=True)
     store.flush_meta_cache()   # 下次启动免去 250+ 会话整文件重解析
     return {"sessions": items,
-            "remote_instances": remote.remote_instance_summaries(),
+            "remote_instances": [] if local_only else remote.remote_instance_summaries(),
             "sessions_loading": bool(sessions_loading),
             "remote_loading": bool(remote_loading)}
 
@@ -2430,15 +2430,20 @@ async def api_delete_session(session_id: str):
 
 
 @app.post("/api/sessions/batch-delete-archived")
-async def api_batch_delete_archived():
-    """全部删除归档任务: 只删已归档会话, 对话中的跳过并计数。
-
-    危险操作, 前端须先 confirmDialog; 磁盘 JSONL 一并删除, 不可恢复——
-    这正是它只认 archived=True 的原因: 未归档会话永远不会被误伤。
-    """
+async def api_batch_delete_archived(request: Request, payload: Optional[dict] = Body(None)):
+    """仅删除确认时选中的本地归档。兼容旧版不带请求体的全部删除操作。"""
+    confirmed = None
+    if await request.body():
+        # 空数组不删除任何会话。无效的快照不能回退到全部删除。
+        ids = (payload or {}).get("session_ids")
+        if not isinstance(ids, list) or not all(isinstance(sid, str) for sid in ids):
+            raise HTTPException(status_code=422, detail="Expected session_ids: list[str]")
+        confirmed = set(ids)
     deleted: list[str] = []
     skipped_busy = 0
     for sid in store.list_sessions():
+        if confirmed is not None and sid not in confirmed:
+            continue
         if not store.get_session_meta(sid)["archived"]:
             continue
         web_session = _sessions.get(sid)
@@ -2689,6 +2694,7 @@ def _locate_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path, 
     p = unquote((raw_path or "").strip())
     if "#" in p:
         p = p.split("#", 1)[0]
+    explicit_file = p.lower().startswith("file://") or p.startswith("~")
     if p.lower().startswith("file:///"):
         p = p[8:]
         # POSIX 路径 file:///etc/hosts 保留前导斜杠; Windows file:///D:/... 去掉前导斜杠
@@ -2710,18 +2716,15 @@ def _locate_preview_file(raw_path: str, workdir: str = "") -> tuple[Path, Path, 
     base = Path(workdir).resolve()
     cand = Path(p)
     # Windows 上 /static/app.css 不是绝对路径(is_absolute=False); POSIX 上是。
-    # 两种平台都先按"站点根相对 workdir"解释(Web 项目最常见), 再接受
-    # 确实落在树内的真绝对路径。
-    root_relative = p.startswith("/") and not (len(p) >= 2 and p[1] == ":")
+    # 站点路径优先匹配工作目录下的同路径文件。显式文件 URI、家目录引用
+    # 只按文件路径解释。树外的绝对路径不能继续按文件名模糊匹配。
+    root_relative = p.startswith("/") and not explicit_file
     tries: list[Path] = []
     if root_relative:
         tries.append((base / p.lstrip("/\\")).resolve())
-        abs_try = Path(p).resolve()
-        if _is_in_tree(abs_try, base):
-            tries.append(abs_try)
-    elif cand.is_absolute():
+    if cand.is_absolute():
         tries.append(cand.resolve())
-    else:
+    elif not root_relative:
         tries.append((base / cand).resolve())
 
     for target in tries:
@@ -2884,7 +2887,7 @@ async def api_read_file(path: str = "", workdir: str = ""):
 
 
 @app.get("/api/sessions/search")
-async def api_search_sessions(q: str = ""):
+async def api_search_sessions(q: str = "", local_only: bool = False):
     """会话全文搜索: FTS5 倒排索引（毫秒级 + 相关性排序）, 返回
     {会话id: [摘录...]}——契约与旧线性扫描完全一致, 前端零改动。
     索引未就绪时回落 store.search_sessions 旧行为（首次使用踢后台
@@ -2895,7 +2898,7 @@ async def api_search_sessions(q: str = ""):
     local_hits = await anyio.to_thread.run_sync(search_sessions_fts, store, q)
     # 远程联邦: 远端索引在其本机, 本地查不到——把 q 透传所有实例, 复用
     # 共享连接池(不再每次新建 ClientSession), 结果 key 带命名空间前缀合并
-    if q.strip():
+    if not local_only and q.strip():
         try:
             remote_hits = await remote.search_remote_sessions(q)
             for k, v in remote_hits.items():
@@ -3172,7 +3175,8 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
     # 远程联邦: 远端会话的 WS 在门禁后短路——本地 accept 后双向中继到
     # 远端 /ws/{raw_sid}(帧 session_id 命名空间重写, busy/权限/模型切换全兼容),
     # 不创建本地 web_session、不进本地 dispatch。
-    if remote.find_remote_session(session_id):
+    # 远端实例可能刚被移除。仍交给中继关闭失效连接，绝不能落回本地执行。
+    if remote.parse_remote_sid(session_id):
         await websocket.accept()
         await remote.relay_ws(websocket, session_id)
         return

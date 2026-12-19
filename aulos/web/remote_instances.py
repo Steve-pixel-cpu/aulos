@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
@@ -321,6 +322,16 @@ def parse_remote_sid(sid: str) -> Optional[tuple[str, str]]:
     return iid, raw
 
 
+def _peer_local_sessions(data: dict) -> Iterator[tuple[str, dict]]:
+    """旧版实例会忽略 local_only，过滤它聚合的其他实例会话，避免重复套前缀。"""
+    for item in data.get("sessions") or []:
+        if not isinstance(item, dict) or item.get("remote"):
+            continue
+        sid = str(item.get("id") or "")
+        if sid and not sid.startswith("remote:"):
+            yield sid, item
+
+
 # ---------------------------------------------------------------------------
 # 健康状态机
 # ---------------------------------------------------------------------------
@@ -386,12 +397,13 @@ async def probe_instance(instance: RemoteInstance, *, timeout: float = 4.0,
         if fetch_count:
             try:
                 async with sess.get(f"{instance.url}/api/sessions",
+                                    params={"local_only": "1"},
                                     headers=instance.auth_headers(),
                                     timeout=tmo) as r2:
                     if r2.status == 200:
                         d2 = await r2.json(content_type=None)
                         if isinstance(d2, dict):
-                            count = len(d2.get("sessions") or [])
+                            count = sum(1 for _ in _peer_local_sessions(d2))
             except Exception:
                 pass
         return HealthReport(HealthState.HEALTHY, "ok", status, time.time(),
@@ -558,6 +570,7 @@ class _InstanceCache:
         try:
             async with _shared_session().get(
                     f"{inst.url}/api/sessions",
+                    params={"local_only": "1"},
                     headers=inst.auth_headers(),
                     timeout=_LIST_TIMEOUT) as r:
                 if r.status != 200:
@@ -567,12 +580,7 @@ class _InstanceCache:
             if not isinstance(data, dict):
                 raise ConnectionError("remote /api/sessions invalid payload")
             items: list[dict] = []
-            for it in (data.get("sessions") or []):
-                if not isinstance(it, dict):
-                    continue
-                raw_id = str(it.get("id") or "")
-                if not raw_id:
-                    continue
+            for raw_id, it in _peer_local_sessions(data):
                 new = dict(it)
                 new["remote"] = True
                 new["instance_id"] = inst.id
@@ -1096,7 +1104,7 @@ async def search_remote_sessions(q: str, timeout: float = 6.0) -> dict:
         try:
             async with _shared_session().get(
                     f"{inst.url}/api/sessions/search",
-                    params={"q": q}, headers=inst.auth_headers(),
+                    params={"q": q, "local_only": "1"}, headers=inst.auth_headers(),
                     timeout=tmo) as r:
                 if r.status != 200:
                     return {}
@@ -1105,7 +1113,7 @@ async def search_remote_sessions(q: str, timeout: float = 6.0) -> dict:
                 return {}
             out = {}
             for k, v in data.items():
-                if isinstance(k, str) and k:
+                if isinstance(k, str) and k and not k.startswith("remote:"):
                     out[make_remote_sid(inst.id, k)] = v
             return out
         except asyncio.CancelledError:
