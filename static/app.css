@@ -753,11 +753,32 @@
     box-shadow: 0 2px 8px rgba(0,0,0,.10);
   }
   #sa-live .sa-live-pill:hover { border-color: var(--accent-border); color: var(--text); }
-  #sa-live .sa-live-spin {
-    flex: none; width: 10px; height: 10px; border-radius: 50%;
-    border: 1.5px solid var(--border-strong); border-top-color: var(--accent);
-    animation: spin .8s linear infinite;
+  #sa-live .sa-live-logo-wrap {
+    flex: none; width: 18px; height: 18px; display: inline-flex;
+    align-items: center; justify-content: center;
   }
+  #sa-live .sa-live-logo {
+    width: 18px; height: 18px; display: block; border-radius: 4px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.25);
+    animation: sa-live-breathe 1.6s ease-in-out infinite;
+  }
+  /* 开机动画同款声弧呼吸: 内外弧相位交替, 桥微亮 */
+  #sa-live .sa-live-logo .sl-wave {
+    fill: none; stroke: var(--accent, #6aa6ff); stroke-linecap: round;
+  }
+  #sa-live .sa-live-logo .sl-wave.inner { stroke-width: 14; opacity: .9; }
+  #sa-live .sa-live-logo .sl-wave.outer { stroke-width: 10; opacity: .45; }
+  /* 声弧相位呼吸: 内弧亮→外弧亮交替(与 loading.html 开机动画同思路) */
+  @keyframes sa-live-wave-in {
+    0%, 100% { opacity: .9; }
+    50% { opacity: .25; }
+  }
+  @keyframes sa-live-wave-out {
+    0%, 100% { opacity: .25; }
+    50% { opacity: .9; }
+  }
+  #sa-live .sa-live-logo .sl-wave.inner { animation: sa-live-wave-in 1.6s ease-in-out infinite; }
+  #sa-live .sa-live-logo .sl-wave.outer { animation: sa-live-wave-out 1.6s ease-in-out infinite; }
   #sa-live .sa-live-label {
     min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }

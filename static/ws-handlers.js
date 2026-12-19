@@ -1358,6 +1358,10 @@ function onToolResult(msg, sid) {
  * 写进卡片 body 里的嵌套 .sa-stream 列, 与主会话的流式指针互不干扰;
  * 切会话显隐只作用于顶层 .msg-col, 嵌套列不受影响。
  * ============================================================ */
+/* 子代理胶囊的加载图标 = 开机动画同款 A 徽标(loading.html boot-svg 缩小版):
+ * 石墨圆角底板 + 银白双管 + 声弧呼吸(sl-* 类, 动画见 app.css)。 */
+const SA_LIVE_LOGO_SVG = `<svg class="sa-live-logo" viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="sl-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#20232c"/><stop offset="54%" stop-color="#14161c"/><stop offset="100%" stop-color="#0c0d12"/></linearGradient><linearGradient id="sl-rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="50%" stop-color="#a0b0ce" stop-opacity="0.06"/><stop offset="100%" stop-color="#6094f5" stop-opacity="0.12"/></linearGradient><linearGradient id="sl-pipe-l" x1="0" y1="110" x2="0" y2="396" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fcfdff"/><stop offset="50%" stop-color="#e0e8f4"/><stop offset="100%" stop-color="#a8b6cc"/></linearGradient><linearGradient id="sl-pipe-r" x1="0" y1="110" x2="0" y2="396" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#eef4fc"/><stop offset="50%" stop-color="#c6d3e6"/><stop offset="100%" stop-color="#8e9eb8"/></linearGradient></defs><rect x="0" y="0" width="512" height="512" rx="114" fill="url(#sl-bg)"/><rect x="2" y="2" width="508" height="508" rx="112" fill="none" stroke="url(#sl-rim)" stroke-width="3.5"/><path class="sl-wave inner" pathLength="100" d="M 115.9 181.0 A 158 158 0 0 0 115.9 327.0"/><path class="sl-wave inner" pathLength="100" d="M 396.1 181.0 A 158 158 0 0 1 396.1 327.0"/><path class="sl-wave outer" pathLength="100" d="M 70.1 191.8 A 196 196 0 0 0 70.1 316.2"/><path class="sl-wave outer" pathLength="100" d="M 441.9 191.8 A 196 196 0 0 1 441.9 316.2"/><g class="sl-bridge"><rect x="190" y="278" width="132" height="28" rx="14" fill="var(--accent, #6aa6ff)"/><rect x="196" y="279.5" width="120" height="9" rx="4.5" fill="#ffffff" opacity="0.32"/></g><path fill="url(#sl-pipe-l)" d="M 218.8 110 L 240.4 110 Q 252 110 249.1 121.2 L 179.7 389.3 Q 178 396 171.1 396 L 141.9 396 Q 130 396 133.3 384.5 L 210.1 116.5 Q 212 110 218.8 110 Z"/><path fill="url(#sl-pipe-r)" d="M 293.2 110 L 271.6 110 Q 260 110 262.9 121.2 L 332.3 389.3 Q 334 396 340.9 396 L 370.1 396 Q 382 396 378.7 384.5 L 301.9 116.5 Q 300 110 293.2 110 Z"/></svg>`;
+
 const SUB_TYPE_LABEL = {
   explore: t("ws_handlers.045"), plan: t("ws_handlers.046"), general: t("ws_handlers.047"), verification: t("ws_handlers.048"),
 };
@@ -1714,8 +1718,9 @@ function saRenderLiveBar() {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "sa-live-pill";
-    const spin = document.createElement("span");
-    spin.className = "sa-live-spin";
+    const logoWrap = document.createElement("span");
+    logoWrap.className = "sa-live-logo-wrap";
+    logoWrap.innerHTML = SA_LIVE_LOGO_SVG;
     const label = document.createElement("span");
     label.className = "sa-live-label";
     const zh = SUB_TYPE_LABEL[card.dataset.saType] || card.dataset.saType || "";
@@ -1724,7 +1729,7 @@ function saRenderLiveBar() {
       ? t("ws_handlers.125") + card._saCurTool : "";
     label.textContent = cur || desc || zh || agentId.slice(0, 8);
     if (cur) label.title = (desc || zh) + " — " + cur;
-    b.appendChild(spin);
+    b.appendChild(logoWrap);
     b.appendChild(label);
     b.onclick = () => openSaPanel(agentId, card);
     // 单代理停止（agent_cancel 的 HTTP 面）: 点 ✕ 直接取消该 worker。
