@@ -509,8 +509,15 @@ def _subagent_event_sink(session_id: Optional[str]):
         return None
 
     web_session = _sessions[session_id]
-    persister = _StreamPersister(session_id)
-    _SUBAGENT_PERSISTERS[session_id] = persister
+    # 同会话复用已有 persister, 不新建——每次调用都换实例会让 worker
+    # 手里攥着旧实例、终态 ok 写进被顶掉的缓冲, 磁盘上永远 ok=None
+    # （真实事故: cancel 端点另取 sink → 新 persister 空缓冲, finish()
+    # 无流可冲, 已取消的子代理重启后仍被判"运行中"）。persister 全程
+    # 持锁, 跨线程共用同一实例是设计内的。
+    persister = _SUBAGENT_PERSISTERS.get(session_id)
+    if persister is None:
+        persister = _StreamPersister(session_id)
+        _SUBAGENT_PERSISTERS[session_id] = persister
 
     # emits 为空（spawn 恰逢所有连接断开）不再整条丢弃: 广播空转
     # (broadcast 对零连接安全), 流仍写持久化缓冲——重连后走历史
@@ -589,12 +596,57 @@ class _StreamPersister:
             pass
         b["events"] = []
 
+    def snapshot(self) -> dict[str, dict]:
+        """各 agent 未冲刷缓冲的只读快照（运行中刷新追平用）。
 
-def _subagent_persister(session_id: Optional[str]):
-    """取回该会话的流持久化缓冲（终态冲刷用）。无则 None。"""
-    if not session_id:
-        return None
-    return _SUBAGENT_PERSISTERS.get(session_id)
+        delta 在工具事件分界才落盘, 断开窗口内新连接只能从磁盘读到
+        上一个分界之前的内容——这里把仍在内存里的尾部事件并进去,
+        /messages 响应即可覆盖"上次冲刷 → 现在"的缺口。不清空缓冲:
+        下一批冲刷会整段重复写, 由 get_subagent_streams 的续接语义
+        聚合（重复事件由前端幂等渲染, 文本 delta 重放只是重画同段）。"""
+        with self._lock:
+            return {aid: {"events": list(b["events"]),
+                          "ok": b["ok"], "duration_s": b["dur"]}
+                    for aid, b in self._buf.items() if b["events"]}
+
+
+def merge_stream_snapshots(streams: dict[str, dict],
+                           session_id: Optional[str]) -> dict[str, dict]:
+    """磁盘流记录 + 运行中 persister 内存缓冲 → 前端回放用的完整视图。
+
+    运行中的 agent 磁盘上可能只有到上个工具分界的事件; 快照尾部
+    (未冲刷 delta) 追加到对应 agent 的 events 之后, ok 保持 None——
+    前端据此保持"运行中"卡片态而不是假绿。
+
+    Manifest 终态对账（兜底）: ok=None 且 manifest 已终态 → 按 manifest
+    纠偏（ok/duration）。历史事故链路造成的 ok 丢失（persister 被顶掉/
+    worker 卡在长工具调用里没发 done 就被杀）会让流记录永远 None, 重启
+    后回放把已死的 worker 当运行中——manifest 的 failed/completed 是
+    终态权威（_persist_terminal_state 原子落盘, 且不可降级覆盖）。"""
+    merged = {aid: dict(s) for aid, s in streams.items()}
+    try:
+        for m in get_orchestrator().list_agents():
+            aid = m.agent_id
+            if m.status not in ("completed", "failed"):
+                continue
+            agg = merged.get(aid)
+            if agg is not None and agg.get("ok") is None:
+                failed = m.status == "failed"
+                merged[aid] = dict(agg, ok=not failed,
+                                   duration_s=agg.get("duration_s"))
+    except Exception:
+        pass                       # 编排器不可用（CLI/测试桩）: 原样返回
+    p = _SUBAGENT_PERSISTERS.get(session_id or "")
+    if p is None:
+        return merged
+    snap = p.snapshot()
+    if not snap:
+        return merged
+    for aid, tail in snap.items():
+        agg = merged.setdefault(
+            aid, {"events": [], "ok": None, "duration_s": None})
+        agg["events"] = list(agg.get("events") or []) + list(tail["events"])
+    return merged
 
 
 _SUBAGENT_PERSISTERS: dict[str, _StreamPersister] = {}
@@ -617,6 +669,54 @@ def _session_stop_flag(session_id: str) -> Optional[Callable[[], bool]]:
 
 from aulos.agent_tools import set_session_stop_bridge
 set_session_stop_bridge(_session_stop_flag)
+
+
+def _stream_tail_of(session_id: str, agent_id: str,
+                    max_chars: int = 1500) -> str:
+    """agent_tools 的流尾部桥: 指定子代理最近活动的紧凑文本视图。
+
+    数据源 = 磁盘流记录 + persister 未冲刷缓冲（同 /messages 的合并
+    口径）, 从尾往前收集事件直到字符预算。agent_status 运行中附加此
+    尾部, Leader 在对话通道即可"随时看输出"。查无流返回空串。"""
+    try:
+        streams = merge_stream_snapshots(
+            store.get_subagent_streams(session_id), session_id)
+    except Exception:
+        return ""
+    agg = streams.get(agent_id)
+    if not agg:
+        return ""
+    lines: list[str] = []
+    used = 0
+    for ev in reversed(agg.get("events") or []):
+        et = ev.get("type", "")
+        if et == "tool_use_started":
+            line = f"→ {ev.get('name', '?')} (started)"
+        elif et == "tool_use":
+            inp = str(ev.get("input", ""))[:120]
+            line = f"→ {ev.get('name', '?')} {inp}".rstrip()
+        elif et == "tool_result":
+            mark = "!" if ev.get("is_error") else "✓"
+            out = str(ev.get("output", ""))
+            line = f"{mark} {ev.get('name', '?')} -> {out[:120]}".rstrip()
+        elif et == "text_delta":
+            line = f"» {str(ev.get('text', ''))[:200]}"
+        elif et == "thinking_delta":
+            line = f"… {str(ev.get('text', ''))[:120]}"
+        elif et == "user_message":
+            line = f"task: {str(ev.get('text', ''))[:120]}"
+        else:
+            continue
+        if used + len(line) > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    lines.reverse()
+    return "\n".join(lines)
+
+
+from aulos.agent_tools import set_stream_tail_bridge
+set_stream_tail_bridge(_stream_tail_of)
 
 
 class EmittingToolRegistry(ToolRegistry):
@@ -2773,7 +2873,10 @@ async def api_get_messages(session_id: str):
             "workdir": store.get_workdir(session_id),
             # 子代理流持久化: 回放时前端按真实流重建面板（替代 /api/agents
             # 摘要回填）。旧会话无流记录 → 空 dict, 前端跳过回放。
-            "subagent_streams": store.get_subagent_streams(session_id)}
+            # merge_stream_snapshots: 运行中 agent 的未冲刷缓冲尾部并入,
+            # 刷新/重开页面追平到当前时刻, ok=None 让前端保持运行态。
+            "subagent_streams": merge_stream_snapshots(
+                store.get_subagent_streams(session_id), session_id)}
 
 
 def _prune_subagent_streams_once() -> int:
@@ -2896,10 +2999,40 @@ async def api_get_plan(plan_id: str):
 
 
 # ============================================================================
-# REST: 设置（思考等级 + 权限模式 + 激活模型）
+# REST: 子代理（Rune 运行中视角的 HTTP 面）
 # ============================================================================
 
+@app.post("/api/sessions/{session_id}/agents/{agent_id}/cancel")
+async def api_cancel_subagent(session_id: str, agent_id: str):
+    """前端 #sa-live 停止按钮: 取消单个运行中子代理。
+
+    编排器置位 cancel_event（worker 在下一个历史一致点被打断, 已产出的
+    部分证据保留）+ running manifest 立即落盘 failed + subagent_done
+    经该会话 sink 广播翻卡片。幂等: 终态 agent 取消是 no-op。
+
+    远程联邦会话（sid = remote:{inst}:{raw_sid}）: worker 跑在远端实例
+    的编排器里, 本地 manifest 根本不存在——不透传的话 get_status 直接
+    404, 用户点 ✕ 永远"取消不生效"（真实事故 20261219: remote 会话的
+    连续四发 cancel 全 404）。转发到远端的同路径, raw_sid 还原后拼接。"""
+    target = remote.find_remote_session(session_id)
+    if target:
+        inst, raw_sid = target
+        from urllib.parse import quote as _q
+        return await remote.proxy_session_request(
+            inst, raw_sid, "POST",
+            f"/agents/{_q(agent_id, safe='')}/cancel")
+    sink = _subagent_event_sink(session_id)
+    from aulos.agent_tools import get_orchestrator
+    try:
+        outcome = get_orchestrator().cancel_agent(agent_id, sink=sink)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="agent not found")
+    return outcome
+
+
 # ============================================================================
+# REST: 设置（思考等级 + 权限模式 + 激活模型）
+# ============================================================================# ============================================================================
 # 功能域路由: 摸鱼电台(网易云+B站)与桌宠, 拆分至独立模块（挂同一 app）。
 # import 即注册; 兼容别名供既有测试/调用点使用。
 # ============================================================================
@@ -3003,6 +3136,28 @@ async def ws_endpoint(websocket: WebSocket, session_id: str):
     # 的悬空工具卡永远保留"运行中"（历史回放的收口被 !busy 跳过）。快照只进
     # 本连接的队列（非广播）: false 而本地忙碌 → 按轮次终点收口; true → 跟上。
     out_queue.put_nowait({"type": "busy_sync", "busy": web_session.busy})
+    # 子代理运行中快照紧随其后（Rune 视角的断线追平）: /messages 只回
+    # 磁盘已冲刷的流 + 刷新时刻的缓冲快照, 纯 WS 重连（不刷新页面）走
+    # 这里——当前仍在跑的子代理逐个补发 {agent_id, events}(磁盘流 +
+    # 缓冲快照合并后的全量事件)。前端按卡上已渲染的事件数去重续播;
+    # 卡片不存在时前端先按 agent_id 建卡再续播。已终态的 agent 不补发:
+    # done 早晚随回放/已完成卡片就位, 补发反而把终态卡翻回运行态。
+    # has_card 判断刻意不放后端——DOM 状态只有前端知道。
+    try:
+        _sync_streams = merge_stream_snapshots(
+            store.get_subagent_streams(session_id), session_id)
+        _sync_payloads = []
+        for _aid, _agg in _sync_streams.items():
+            if _agg.get("ok") is not None:
+                continue                      # 已终态: 不补发
+            _sync_payloads.append({
+                "type": "subagent_sync", "agent_id": _aid,
+                "events": _agg.get("events") or []})
+        if _sync_payloads:
+            out_queue.put_nowait({"type": "subagent_sync_batch",
+                                  "agents": _sync_payloads})
+    except Exception:
+        pass                                  # 快照失败不阻塞建连
     # LLM 层全局快照紧随 busy_sync: 指示器要在建连瞬间就是真实值,
     # 不等下一次状态变化才有。
     out_queue.put_nowait({"type": "llm_status", "ok": _llm_status["ok"],

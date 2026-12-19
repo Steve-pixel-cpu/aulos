@@ -1484,12 +1484,28 @@ function replaySubagentStreams(id, streams) {
       catch (e) { /* 单条事件坏不拖垮整段回放 */ }
     }
     // 终态: 流记录带 ok 说明 worker 已收尾(历史会话必然如此);
-    // 按现有生命周期函数置卡片绿/红 + 耗时, 与实时路径同一出口
+    // 按现有生命周期函数置卡片绿/红 + 耗时, 与实时路径同一出口。
+    // ok == null: worker 仍在跑(运行中刷新, /messages 已并入 persister
+    // 缓冲快照)——spawn 回执路径已把卡翻绿, 这里纠正回"运行中"且不喂
+    // onSubagentDone, 等 WS 的真实 done 事件翻转。
     if (s && s.ok !== null && s.ok !== undefined) {
       try { onSubagentDone({ type: "subagent_done", agent_id: agentId,
                              status: s.ok ? "completed" : "failed",
                              duration_s: s.duration_s }, id); }
       catch (e) { /* 同上 */ }
+    } else if (s && events.length) {
+      try {
+        const run = runOf(id);
+        const card = saCardOf(run, agentId);
+        if (card) {
+          card.classList.remove("sa-done-ok", "sa-done-err");
+          setToolState(card, "run");
+          if (id === state.sessionId) {
+            saRenderTabs(run);
+            saRenderLiveBar();
+          }
+        }
+      } catch (e) { /* 同上 */ }
     }
   }
 }
@@ -1529,6 +1545,7 @@ async function selectSession(id) {
   renderQueueCards();   // 待发送卡片跟随会话: 重绘为本会话的排队（无则清掉上个会话的残留）
   syncPlanPanelForActiveSession();   // 切回的会话若有未决计划: 恢复面板弹窗
   syncSaPanelForActiveSession();     // 子代理面板: 跟随当前会话恢复/收起
+  syncSaLiveBarForActiveSession();   // 运行中胶囊: 重绘为本会话的（防残留上个会话的）
   // 三设置回显: 会话运行值 → 会话列表缓存（/api/sessions 每项都带持久值/
   // 全局默认）→ 全局默认值。必须无条件 setValue: 否则下拉框残留上一个
   // 会话的显示值, 与本会话实际用的值不一致（"跟随全局"的会话尤其如此）。

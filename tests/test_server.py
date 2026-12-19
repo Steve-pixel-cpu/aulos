@@ -1503,3 +1503,197 @@ def test_subagent_sink_none_for_unknown_session(isolated_store):
     """会话不存在(已删除/从未创建): 仍返回 None, 不做无主持久化。"""
     assert server._subagent_event_sink("no-such-session") is None
     assert server._subagent_event_sink(None) is None
+
+
+# ------------------------------------------------------------
+# 运行中刷新追平 — persister 快照并入 /messages 的 subagent_streams
+# ------------------------------------------------------------
+
+def test_stream_snapshot_merge_into_messages(isolated_store):
+    """运行中 worker 的未冲刷缓冲(断开窗口内的 delta)通过快照并入
+    /messages 响应: 磁盘只有上个工具分界前的事件, 快照补齐到当前
+    时刻; ok 保持 None → 前端保持"运行中"卡片态(不假绿)。"""
+    sid = "s-snap"
+    server.get_or_create_web_session(sid)
+    sink = server._subagent_event_sink(sid)
+    # 工具事件分界 → 第一批落盘; 之后两个 delta 留在内存缓冲未冲刷
+    sink({"type": "subagent_started", "agent_id": "ag-snap",
+          "subagent_type": "explore", "description": "查"})
+    sink({"type": "subagent_event", "agent_id": "ag-snap",
+          "event": {"type": "user_message", "text": "任务"}})
+    sink({"type": "subagent_event", "agent_id": "ag-snap",
+          "event": {"type": "tool_use_started", "name": "grep"}})
+    sink({"type": "subagent_event", "agent_id": "ag-snap",
+          "event": {"type": "tool_result", "name": "grep", "output": "x"}})
+    sink({"type": "subagent_event", "agent_id": "ag-snap",
+          "event": {"type": "text_delta", "text": "分析中"}})
+    sink({"type": "subagent_event", "agent_id": "ag-snap",
+          "event": {"type": "text_delta", "text": "…"}})
+    try:
+        # 磁盘: 冲刷到 tool_result 分界为止
+        disk = isolated_store.get_subagent_streams(sid)
+        assert disk["ag-snap"]["ok"] is None
+        assert disk["ag-snap"]["events"][-1]["type"] == "tool_result"
+        # 快照: 内存里剩 text_delta 尾巴
+        persister = server._SUBAGENT_PERSISTERS[sid]
+        snap = persister.snapshot()
+        assert [e["type"] for e in snap["ag-snap"]["events"]] == ["text_delta"]
+        # /messages 响应合并后 = 磁盘 + 缓冲尾巴, ok 仍 None
+        tc = TestClient(server.app)
+        r = tc.get(f"/api/sessions/{sid}/messages")
+        assert r.status_code == 200
+        streams = r.json()["subagent_streams"]
+        types = [e["type"] for e in streams["ag-snap"]["events"]]
+        assert types == ["user_message", "tool_use_started",
+                         "tool_result", "text_delta"]
+        assert streams["ag-snap"]["ok"] is None
+    finally:
+        server._SUBAGENT_PERSISTERS.pop(sid, None)
+
+
+def test_stream_snapshot_empty_without_persister(isolated_store):
+    """无运行中 persister 的会话(历史会话): merge 直接返回磁盘视图,
+    不产生键。"""
+    streams = server.merge_stream_snapshots({}, "no-such-session")
+    assert streams == {}
+
+
+def test_api_cancel_subagent_endpoint(isolated_store, monkeypatch):
+    """/api/sessions/{sid}/agents/{aid}/cancel: 幂等取消 + 404。"""
+    from aulos.agent_tools import spawn_agent_tool
+    sid = "s-cancel-api"
+    server.get_or_create_web_session(sid)
+    # spawn 走 bridge 捕获: 临时把 current_session_id 指到该会话
+    import aulos.agent_tools as at
+    monkeypatch.setattr(at, "current_session_id", lambda: sid)
+    out = spawn_agent_tool({"description": "d", "prompt": "p",
+                            "subagent_type": "explore"})
+    aid = out.split("agent_id: ")[1].split("\n")[0]
+    tc = TestClient(server.app)
+    r = tc.post(f"/api/sessions/{sid}/agents/{aid}/cancel")
+    assert r.status_code == 200
+    assert r.json()["status"] == "failed"
+    # 幂等: 再取消返回 already_finished
+    r2 = tc.post(f"/api/sessions/{sid}/agents/{aid}/cancel")
+    assert r2.status_code == 200
+    assert r2.json().get("already_finished") is True
+    # 查无此 agent → 404
+    r3 = tc.post(f"/api/sessions/{sid}/agents/nonexistent00/cancel")
+    assert r3.status_code == 404
+
+
+def test_ws_send_subagent_sync_batch_on_connect(isolated_store, monkeypatch):
+    """WS 建连时对运行中 agent 补发 subagent_sync_batch（断线追平）:
+    事件 = 磁盘流 + persister 缓冲合并; 已终态的不补发。"""
+    sid = "s-sync"
+    server.get_or_create_web_session(sid)
+    sink = server._subagent_event_sink(sid)
+    # ag-running: 工具分界冲一批 + 缓冲留尾巴, 不发 done（仍在跑）
+    sink({"type": "subagent_started", "agent_id": "ag-run",
+          "subagent_type": "explore", "description": "查"})
+    sink({"type": "subagent_event", "agent_id": "ag-run",
+          "event": {"type": "user_message", "text": "任务"}})
+    sink({"type": "subagent_event", "agent_id": "ag-run",
+          "event": {"type": "tool_use_started", "name": "grep"}})
+    sink({"type": "subagent_event", "agent_id": "ag-run",
+          "event": {"type": "tool_result", "name": "grep", "output": "x"}})
+    sink({"type": "subagent_event", "agent_id": "ag-run",
+          "event": {"type": "text_delta", "text": "续"}})
+    # ag-done: 已终态 → 不应出现在 sync 里
+    sink({"type": "subagent_started", "agent_id": "ag-fin",
+          "subagent_type": "general", "description": "写"})
+    sink({"type": "subagent_event", "agent_id": "ag-fin",
+          "event": {"type": "text_delta", "text": "完"}})
+    sink({"type": "subagent_done", "agent_id": "ag-fin",
+          "status": "completed", "duration_s": 1.0})
+    try:
+        import json as _json
+        # 直接调 WS 端点内部的快照逻辑代价高; 用merge函数+手工构造的
+        # 方式验证批次内容——与建连路径同一条代码路径（merge_stream_snapshots）。
+        streams = server.merge_stream_snapshots(
+            isolated_store.get_subagent_streams(sid), sid)
+        payload = [{"type": "subagent_sync", "agent_id": _aid,
+                    "events": _agg.get("events") or []}
+                   for _aid, _agg in streams.items()
+                   if _agg.get("ok") is None]
+        assert [p["agent_id"] for p in payload] == ["ag-run"]
+        types = [e["type"] for e in payload[0]["events"]]
+        assert types == ["user_message", "tool_use_started",
+                         "tool_result", "text_delta"]
+    finally:
+        server._SUBAGENT_PERSISTERS.pop(sid, None)
+
+
+def test_merge_reconciles_terminal_manifest_over_none_ok(isolated_store):
+    """manifest 终态对账: 流记录 ok=None 但 manifest 已 failed/completed
+    → merge 纠偏。历史事故（persister 被顶掉/worker 未发 done 即死）的
+    重启残留——已取消的子代理不得再被判"运行中"。"""
+    sid = "s-recon"
+    # 造两个 ok=None 的磁盘流
+    isolated_store.append_subagent_stream(
+        sid, "ag-failed", [{"type": "text_delta", "text": "x"}], ok=None)
+    isolated_store.append_subagent_stream(
+        sid, "ag-done", [{"type": "text_delta", "text": "y"}], ok=None)
+    # 造对应终态 manifest
+    orch = server.get_orchestrator()
+    from aulos.multi_agent import AgentManifest
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    for aid, status in (("ag-failed", "failed"), ("ag-done", "completed")):
+        (orch._store_dir / f"{aid}.json").write_text(
+            AgentManifest(agent_id=aid, name="", description="d",
+                          subagent_type="explore", status=status,
+                          created_at=now, started_at=now,
+                          completed_at=now, output_file="",
+                          error="已取消" if status == "failed" else None
+                          ).model_dump_json(),
+            encoding="utf-8")
+    # 一个仍 running 的: 不被对账翻掉
+    isolated_store.append_subagent_stream(
+        sid, "ag-live", [{"type": "text_delta", "text": "z"}], ok=None)
+    (orch._store_dir / "ag-live.json").write_text(
+        AgentManifest(agent_id="ag-live", name="", description="d",
+                      subagent_type="explore", status="running",
+                      created_at=now, started_at=now,
+                      completed_at=now, error=None,
+                      output_file="").model_dump_json(),
+        encoding="utf-8")
+
+    merged = server.merge_stream_snapshots(
+        isolated_store.get_subagent_streams(sid), sid)
+    assert merged["ag-failed"]["ok"] is False      # 失败翻 False
+    assert merged["ag-done"]["ok"] is True         # 完成翻 True
+    assert merged["ag-live"]["ok"] is None         # 运行中不动
+    # 无流记录的终态 manifest 不平空造键
+    assert "ag-ghost" not in merged
+
+
+def test_api_cancel_remote_session_proxies(isolated_store, monkeypatch):
+    """远程联邦会话的 cancel: 本地无此 manifest, 必须透传到远端实例
+    （真实事故: remote 会话连发四发 cancel 全 404, worker 无法停止）。"""
+    from aulos.web import remote_instances as remote_mod
+    sid = "remote:inst9:raw-sid-1"
+    calls = []
+
+    class _FakeInst:
+        id = "inst9"
+        url = "http://remote.example"
+
+    async def fake_proxy(inst, raw_sid, method, suffix, **kw):
+        calls.append((inst.id, raw_sid, method, suffix))
+        from fastapi.responses import Response
+        return Response(status_code=200, content=b'{"ok": true}',
+                        media_type="application/json")
+
+    monkeypatch.setattr(remote_mod, "find_remote_session",
+                        lambda s: (_FakeInst(), "raw-sid-1")
+                        if s == sid else None)
+    monkeypatch.setattr(remote_mod, "proxy_session_request", fake_proxy)
+    tc = TestClient(server.app)
+    r = tc.post(f"/api/sessions/{sid}/agents/abc123def456/cancel")
+    assert r.status_code == 200
+    assert calls == [("inst9", "raw-sid-1", "POST",
+                      "/agents/abc123def456/cancel")]
+    # 本地路径不受影响: 远端查找不命中 → 走本地编排器(假 id → 404)
+    r2 = tc.post("/api/sessions/local-sess/agents/zzzz12345678/cancel")
+    assert r2.status_code == 404

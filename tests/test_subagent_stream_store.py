@@ -53,6 +53,23 @@ def test_append_and_aggregate(store):
     assert store.get_permission_mode("s1") == ("prompt", False)
 
 
+def test_running_stream_readable_before_finish(store):
+    """运行中刷新追平的存储层前提: 只 append 不 finish（ok=None）,
+    get_subagent_streams 也能读到已冲刷的事件——前端据此保持
+    "运行中"卡片态而不是假绿。"""
+    store.append_subagent_stream(
+        "s-run", "ag-running",
+        [{"type": "user_message", "text": "任务"},
+         {"type": "text_delta", "text": "进度…"}],
+        ok=None)
+    streams = store.get_subagent_streams("s-run")
+    assert set(streams) == {"ag-running"}
+    assert streams["ag-running"]["ok"] is None
+    assert streams["ag-running"]["duration_s"] is None
+    assert [e["type"] for e in streams["ag-running"]["events"]] == \
+        ["user_message", "text_delta"]
+
+
 def test_byte_budget_drops_oldest_stream_first(store, monkeypatch):
     _append_ok_session(store, "s2")
     # 预算压到 1MB: ag1(老) 1 批 800KB + ag2(新) 2 批各 700KB

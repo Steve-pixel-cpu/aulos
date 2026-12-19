@@ -712,7 +712,63 @@
     border-radius: calc(var(--r-xl) - 1px) calc(var(--r-xl) - 1px) 0 0;
   }
   #ws-dock .ws-chip { border-color: transparent; background: none; }
-  #ws-dock .ws-chip.on { background: var(--surface-2); }
+  #ws-dock .ws-chip.on { background: var(--surface-2); }
+
+  /* Rune 实时视角: 子代理运行中胶囊——悬浮在输入卡左上角外侧。
+   * 锚定 #composer（position:relative）, 绝对定位到 input-card 的
+   * 左上角上方 10px、左缘对齐输入卡, 随窗口缩放自然跟随。
+   * 小、轻: 玻璃拟态胶囊, 弱边框浅投影, 不与输入卡抢注意力。 */
+  #sa-live {
+    position: absolute;
+    bottom: calc(100% + 10px);        /* composer 顶边上方 10px */
+    left: calc(50% - var(--content-w) / 2);  /* 与输入卡左缘对齐 */
+    z-index: 60;                      /* 低于权限弹窗/设置, 高于消息流 */
+    display: flex; align-items: center; gap: 6px;
+    max-width: min(460px, 46vw); pointer-events: none;
+  }
+  #sa-live > * { pointer-events: auto; }
+  #sa-live[hidden] { display: none; }
+  /* 遮挡修复: 胶囊悬在 composer 顶边上方, 长会话滚到底时最后一条消息
+   * 会被压住。消息列可见时给消息区尾部留出胶囊高度(约 18px + 悬距 10px
+   * + 余量), 最后一条永远能滚出胶囊的悬停区。胶囊隐藏时不占位。 */
+  body:has(#sa-live:not([hidden])) .msg-col.on {
+    padding-bottom: 46px;
+  }
+  #sa-live .sa-live-head {
+    flex: none; color: var(--text-3); font-size: calc(11px * var(--fs-ui));
+    padding: 3px 9px; border-radius: 999px; white-space: nowrap;
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    border: 1px solid var(--border);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  #sa-live .sa-live-pill {
+    display: inline-flex; align-items: center; gap: 7px; min-width: 0;
+    max-width: 280px; padding: 4px 6px 4px 10px; border-radius: 999px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    color: var(--text-2); font-size: calc(12px * var(--fs-ui));
+    font-family: inherit; cursor: pointer; transition: border-color .12s, color .12s;
+    text-align: left;
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 2px 8px rgba(0,0,0,.10);
+  }
+  #sa-live .sa-live-pill:hover { border-color: var(--accent-border); color: var(--text); }
+  #sa-live .sa-live-spin {
+    flex: none; width: 10px; height: 10px; border-radius: 50%;
+    border: 1.5px solid var(--border-strong); border-top-color: var(--accent);
+    animation: spin .8s linear infinite;
+  }
+  #sa-live .sa-live-label {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #sa-live .sa-live-stop {
+    flex: none; width: 18px; height: 18px; padding: 0; margin-left: 1px;
+    border: none; border-radius: 50%; background: none; cursor: pointer;
+    color: var(--text-3); font-size: 11px; line-height: 18px;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background .12s, color .12s;
+  }
+  #sa-live .sa-live-stop:hover { background: var(--err-soft); color: var(--err); }
   .ws-chip {
     display: inline-flex; align-items: center; gap: 7px; max-width: 340px;
     padding: 5px 12px; border-radius: 999px;

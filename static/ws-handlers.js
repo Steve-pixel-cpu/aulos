@@ -103,6 +103,7 @@ function handleServerMessage(msg, sid) {
     // 无任何自救路径(2026-10-21 现场: 面板有结果但卡仍"运行中")。
     else if (msg.type === "subagent_started") onSubagentStarted(msg, sid);
     else if (msg.type === "subagent_event") onSubagentEvent(msg, sid);
+    else if (msg.type === "subagent_sync_batch") onSubagentSyncBatch(msg, sid);
     else if (msg.type === "subagent_done") onSubagentDone(msg, sid);
 
     else if (msg.type === "tool_result") bumpUnread(sid);
@@ -149,6 +150,7 @@ function handleServerMessage(msg, sid) {
     case "turn_done":          onTurnDone(msg); break;
     case "subagent_started":   onSubagentStarted(msg, sid); break;
     case "subagent_event":     onSubagentEvent(msg, sid); break;
+    case "subagent_sync_batch": onSubagentSyncBatch(msg, sid); break;
     case "subagent_done":      onSubagentDone(msg, sid); break;
     case "session_renamed":    onSessionRenamed(msg); break;
     case "session_unarchived": onSessionUnarchived(msg); break;
@@ -1016,7 +1018,13 @@ function completeToolCard(row, { is_error, denied, result_meta, output, duration
   // 现场）。is_error 不升级: 错误回执保留原文供排障。
   if (row.dataset.tool === "agent_tool" && !row._saAgentId && !is_error && !denied) {
     const m = /agent_id:\s*([A-Za-z0-9_-]+)/.exec(String(output || ""));
-    if (m) upgradeToSubagentCard(row, m[1]);
+    if (m) {
+      upgradeToSubagentCard(row, m[1]);
+      // 回执升级后, 若 subagent_started 已先行把卡置"run"（onSubagentStarted
+      // 会吸收占位卡, 走不到这里; 这里兜的是 started 丢失/晚到的时序）,
+      // 卡片不在回执收口被翻绿——运行与否交给 subagent_done 翻转。
+      if (row.dataset.state === "run") saRenderLiveBar();
+    }
   }
   if (denied) {
     setToolState(row, "denied");
@@ -1616,6 +1624,99 @@ function onSubagentStarted(msg, sid) {
   setToolState(card, "run");
   // 面板开着: 新代理立即出现在选项卡里
   if (sid === state.sessionId && _saOpenAgent) saRenderTabs(runOf(sid));
+  // Rune 视角: 主流程输入卡顶部的常驻"运行中"指示条 +1
+  if (sid === state.sessionId) saRenderLiveBar();
+}
+
+/* 卡片状态行显示"在跑什么": tool_use_started 把 .tstate 文本临时换成
+ * "运行中 · 工具名", tool_result 后恢复。不开面板也能看到子代理此刻
+ * 在执行什么（Rune 式实时视角: 正在跑几个 → 见 #sa-live, 在跑什么 →
+ * 这里 + 卡片本体）。 */
+function saNoteCurrentTool(card, toolName) {
+  const stEl = card.querySelector(".tstate");
+  if (!stEl) return;
+  card._saCurTool = toolName || null;
+  if (card.dataset.state === "run") {
+    stEl.textContent = toolName
+      ? t("ws_handlers.123", { p0: toolName })
+      : t("ws_handlers.031");
+  }
+}
+
+/* 重建悬浮胶囊（#sa-live, Rune 视角）: 只显示**当前前台会话**的运行中
+ * 子代理——全局回合队列同一时刻只有一个会话在跑, 跨会话聚合没有意义,
+ * 反而诱导用户点胶囊跳走、打断当前对话。悬浮形态保留: fixed 右下角,
+ * 与对话布局解耦, 全终态隐藏。切换会话时由 syncSaLiveBarForActiveSession
+ * 重渲染, 防止残留上个会话的胶囊。 */
+function saRenderLiveBar() {
+  const bar = $("sa-live");
+  if (!bar) return;
+  bar.innerHTML = "";
+  const run = runOf(state.sessionId);
+  const pills = [];
+  for (const [agentId, card] of Object.entries((run && run.subagents) || {})) {
+    if (card && card.isConnected && card.dataset.state === "run") {
+      pills.push([agentId, card]);
+    }
+  }
+  if (!pills.length) { bar.hidden = true; return; }
+  bar.hidden = false;
+  // 单代理只显示胶囊本身; ≥2 才加计数头（小, 不喧宾夺主）
+  if (pills.length > 1) {
+    const head = document.createElement("span");
+    head.className = "sa-live-head";
+    head.textContent = t("ws_handlers.124", { p0: pills.length });
+    bar.appendChild(head);
+  }
+  for (const [agentId, card] of pills) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "sa-live-pill";
+    const spin = document.createElement("span");
+    spin.className = "sa-live-spin";
+    const label = document.createElement("span");
+    label.className = "sa-live-label";
+    const zh = SUB_TYPE_LABEL[card.dataset.saType] || card.dataset.saType || "";
+    const desc = (card.querySelector(".tdesc") || {}).textContent || "";
+    const cur = card._saCurTool
+      ? t("ws_handlers.125") + card._saCurTool : "";
+    label.textContent = cur || desc || zh || agentId.slice(0, 8);
+    if (cur) label.title = (desc || zh) + " — " + cur;
+    b.appendChild(spin);
+    b.appendChild(label);
+    b.onclick = () => openSaPanel(agentId, card);
+    // 单代理停止（agent_cancel 的 HTTP 面）: 点 ✕ 直接取消该 worker。
+    // 终态信封由服务端 cancel 端点广播回来（subagent_done.failed）,
+    // 这只发请求; 失败静默——胶囊会在 done 到达时自行收敛。
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "sa-live-stop";
+    stop.title = t("ws_handlers.126");
+    stop.textContent = "✕";
+    stop.onclick = (e) => {
+      e.stopPropagation();
+      fetch(`/api/sessions/${state.sessionId}/agents/${agentId}/cancel`,
+            { method: "POST" }).then(r => {
+        // 404 = 运行中的 server 是旧代码（无 cancel 端点）——打到控制台
+        // 提示重启, 不静默吞掉（真实事故: 点 ✕ 毫无反应, 请求被 404 拒了）
+        if (!r.ok) {
+          console.warn("[sa-live] cancel failed:", r.status,
+                       r.status === 404 ? "— server restart needed" : "");
+        }
+      }).catch(() => {});
+    };
+    b.appendChild(stop);
+    bar.appendChild(b);
+  }
+}
+
+/* 会话切换时重渲染胶囊: selectSession 换了 sessionId 但胶囊不会自己
+ * 重绘（生命周期事件只在本会话有动静时触发）——不重绘会残留上个会话
+ * 的运行中胶囊（假象: 那个会话的子代理确实可能还在后台跑, 但胶囊的
+ * 语义是"当前会话正在跑什么", 不跟随前台就是错的）。与
+ * syncSaPanelForActiveSession 同一挂载点。 */
+function syncSaLiveBarForActiveSession() {
+  saRenderLiveBar();
 }
 
 /* 子代理内部事件 → 伪会话 id 复用现有渲染管线。colOf(伪 id) 被 app.js
@@ -1624,6 +1725,7 @@ function onSubagentEvent(msg, sid) {
   const run = runOf(sid);
   const card = saCardOf(run, msg.agent_id);
   if (!card) return;   // 乱序兜底: started 会建卡; 没卡就丢（子代理结果仍经 agent_wait 可见）
+  card._saEvCount = (card._saEvCount || 0) + 1;   // 已渲染事件数（sync 去重游标）
   const inner = msg.event || {};
   const pseudo = "sub:" + msg.agent_id;
   switch (inner.type) {
@@ -1633,9 +1735,18 @@ function onSubagentEvent(msg, sid) {
     case "thinking_delta":     onThinkingDelta(inner, pseudo); break;
     case "thinking_end":       onThinkingEnd(inner, pseudo); break;
     case "text_delta":         onTextDelta(inner, pseudo); break;
-    case "tool_use_started":   onToolUseStarted(inner, pseudo); break;
+    case "tool_use_started":
+      onToolUseStarted(inner, pseudo);
+      // 卡片状态行显示"在跑什么"（tool_result 事件到达时恢复）
+      saNoteCurrentTool(card, inner.name);
+      if (sid === state.sessionId) saRenderLiveBar();
+      break;
     case "tool_use":           onToolUse(inner, pseudo); break;
-    case "tool_result":        onToolResult(inner, pseudo); break;
+    case "tool_result":
+      onToolResult(inner, pseudo);
+      saNoteCurrentTool(card, null);
+      if (sid === state.sessionId) saRenderLiveBar();
+      break;
     default: return;
   }
   if (card.classList.contains("sa-open")) scrollToBottom();   // 面板停泊时跟随主列滚动（防御性: 现已无内联展开路径）
@@ -1682,6 +1793,39 @@ function addSaTaskBubble(text, col) {
   return addUserBubble(text, null, col);
 }
 
+/* ---------- WS 重连追平（subagent_sync_batch）----------
+ * 纯断线重连（不刷新页面）时, 断开窗口内的子代理事件在 /messages 里
+ * 不可见（页面没重载, 不会走 replaySubagentStreams）。服务端在建连
+ * 时对仍在跑的 agent 逐个补发全量事件; 这里按卡上 _saEvCount 游标
+ * 去重: 只喂 [count, len) 区间——重放是幂等续播, 不是重画。
+ * 无卡（started 丢失的极端时序）: 用 started 同构消息兜底建卡再续播。
+ * 前端刻意不信任后端的 has_card 判断——DOM 状态只有前端知道。 */
+function onSubagentSyncBatch(msg, sid) {
+  const run = runOf(sid);
+  for (const ag of msg.agents || []) {
+    const agentId = ag.agent_id;
+    let card = saCardOf(run, agentId);
+    if (!card) {
+      onSubagentStarted({ agent_id: agentId,
+                          subagent_type: ag.subagent_type || "",
+                          description: ag.description || "" }, sid);
+      card = saCardOf(run, agentId);
+      if (!card) continue;
+    }
+    const events = ag.events || [];
+    const rendered = card._saEvCount || 0;
+    for (let i = rendered; i < events.length; i++) {
+      onSubagentEvent({ type: "subagent_event",
+                        agent_id: agentId, event: events[i] }, sid);
+    }
+    // 续播后指示条/tabs 对齐一次
+    if (sid === state.sessionId) {
+      if (card.dataset.state === "run") saRenderLiveBar();
+      if (_saOpenAgent) saRenderTabs(run);
+    }
+  }
+}
+
 function onSubagentDone(msg, sid) {
   const run = runOf(sid);
   const card = saCardOf(run, msg.agent_id);
@@ -1711,6 +1855,8 @@ function onSubagentDone(msg, sid) {
   }
   // 侧栏开着: 选项卡状态点同步翻转（当前 tab 着色）
   if (sid === state.sessionId) saRenderTabs(runOf(sid));
+  // Rune 视角: 终态后指示条 -1（卡片 state 已翻, 重渲染即可）
+  if (sid === state.sessionId) saRenderLiveBar();
   // 嵌套流收口: sweep 悬空的内部工具卡（子代理崩溃时结果事件永远不来）
   sweepPendingToolCards(runOf("sub:" + msg.agent_id));
   // 悬空的思考行/正文气泡同样要收口——worker 撞预算/崩溃被掐时
