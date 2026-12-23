@@ -6,12 +6,14 @@
 """Aulos web — 摸鱼电台 API。"""
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
 from fastapi import Body, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from aulos.web.server_common import app
 import aulos.radio.music as _music
@@ -136,9 +138,15 @@ def disposition_headers(filename: str, clen: Optional[int]) -> dict:
 
 
 @app.get("/api/music/download")
-async def api_music_download(id: int, br: int = 320000, filename: str = ""):
+async def api_music_download(id: int, br: int = 320000, filename: str = "",
+                             save: int = 0):
     """下载网易云歌曲: 现取直链 → 流式转发为 attachment。
-    VIP/无版权（url=None）拿不到直链, 与播放同一限制 → 404。"""
+    VIP/无版权（url=None）拿不到直链, 与播放同一限制 → 404。
+    save=1: 服务器端直落配置的下载文件夹（settings.json musicDownloadDir）
+    —— 页面跑在壳里, 服务器就是本机进程, 直接写盘比 blob/原生对话框链
+    路可靠（旧壳/浏览器都没有 save_music_file 桥）。成功返回 JSON:
+    {saved: 落盘路径, size}; 目录未配置/已失效 → 409, 前端回退浏览器下载。
+    重名自动追加 (2)(3)… 不覆盖已有文件。"""
     info = await _music_call(_music.song_url, id, br)
     if not info.get("url"):
         raise HTTPException(status_code=404, detail=t("server_music.006"))
@@ -149,8 +157,75 @@ async def api_music_download(id: int, br: int = 320000, filename: str = ""):
         base = f"{base}.{ext}"
     ctype, clen, chunks = await _music_call(
         _music.open_audio_stream, info["url"])
+    if save:
+        return await _save_audio_file(chunks, base)
     return StreamingResponse(chunks, media_type=ctype,
                              headers=disposition_headers(base, clen))
+
+
+def _download_dir() -> Path:
+    """settings.json musicDownloadDir → Path; 未配置/非目录返回 None。
+    惰性 import server（本模块被 server.py 尾部 import, 顶层反向 import
+    会循环）; 读 SETTINGS_FILE 与 _read_setting 同源, 测试 monkeypatch
+    server.SETTINGS_FILE 即可隔离。"""
+    import aulos.server as server
+    try:
+        data = json.loads(server.SETTINGS_FILE.read_text(encoding="utf-8"))
+        d = str(data.get("musicDownloadDir") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not d:
+        return None
+    p = Path(d)
+    return p if p.is_dir() else None
+
+
+def _unique_target(directory: Path, filename: str) -> Path:
+    """目标文件重名时追加 (2)(3)…: 下载是"再来一次"的常见操作, 覆盖会
+    静默丢掉上一次的文件, 用户很难接受。"""
+    target = directory / filename
+    if not target.exists():
+        return target
+    stem = target.stem
+    suffix = target.suffix
+    n = 2
+    while True:
+        cand = directory / f"{stem} ({n}){suffix}"
+        if not cand.exists():
+            return cand
+        n += 1
+
+
+async def _save_audio_file(chunks, filename: str):
+    """把音频块序列写到下载文件夹。目录未配置/失效 → 409（前端按"没配
+    置"处理, 走浏览器下载兜底）; 写盘失败 → 500（真实 IO 错误, 要可见）。"""
+    directory = _download_dir()
+    if directory is None:
+        raise HTTPException(
+            status_code=409,
+            detail=t("server_music.007"),
+        )
+    target = _unique_target(directory, filename)
+    size = 0
+    # 线程池里逐块写, 不阻塞事件循环（音频几 MB, 64KB 一块）
+    import anyio
+
+    def _write() -> int:
+        n = 0
+        with open(target, "wb") as f:
+            for block in chunks:
+                f.write(block)
+                n += len(block)
+        return n
+
+    try:
+        size = await anyio.to_thread.run_sync(_write)
+    except OSError as e:
+        raise HTTPException(
+            status_code=500,
+            detail=t("server_music.008", {"p0": str(e)}),
+        ) from e
+    return JSONResponse({"saved": str(target), "size": size})
 
 
 @app.get("/api/music/lyric")

@@ -482,23 +482,15 @@
     document.addEventListener("keydown", onAddMenuEsc, true);
   }
 
-  /* ---- 下载: 行上 ⬇ → 后端流式代理转 attachment → 落盘 ----
-   * 桌面壳（window.aulosSaveFile）: blob 转 base64 走壳落盘。
-   * 已配置下载文件夹 → 直接写入, 不弹对话框; 未配置 → 先弹窗引导去
-   * 设置（选完自动回来续传）; 配置的目录被删 → 壳回退弹一次另存为。
-   * 浏览器: a[download] 兜底, 文件进浏览器下载目录。
+  /* ---- 下载: 行上 ⬇ → 后端流式代理 → 落盘 ----
+   * 落盘主路: 服务器直写（save=1, 服务器就是本机进程）——配置了下载
+   * 文件夹（settings.json musicDownloadDir）就直接写进去, 不弹任何对话框;
+   * 未配置 → 壳内先弹窗引导去设置（选完自动回来续传）。
+   * 兜底路: 目录失效（409）或写失败 → blob→a[download] 浏览器下载。
+   * 服务器不再依赖壳命令: 旧壳（无 aulosSaveFile 桥）/浏览器/新壳行为一致。
    * 直链带时效签名, 由后端 download 端点现取现用, 前端不碰 CDN。
    * dlBusy 防重复点击（同一时刻只允许一个下载在途）。 */
   let dlBusy = false;
-  async function blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result).split(",")[1] || "");
-      fr.onerror = () => reject(new Error("read blob failed"));
-      fr.readAsDataURL(blob);
-    });
-  }
-
   /* 服务端定的最终文件名在 Content-Disposition 里（已 sanitize + 补扩展名）,
    * 优先解析 filename*=UTF-8''; 兜底用本地基名 + content-type 猜扩展名 */
   function pickFilename(headers, fallbackBase, fallbackExt) {
@@ -517,7 +509,7 @@
   async function downloadSong(s) {
     if (dlBusy) return;
     if (!s || !String(s.id)) return;
-    /* 下载目录守卫: 桌面壳里未配置 musicDownloadDir 时弹窗引导去设置,
+    /* 下载目录守卫: 壳内未配置 musicDownloadDir 时弹窗引导去设置,
      * 挂起待下载的歌到 __musicDlResume, 设置页选完目录自动回来续传。
      * 浏览器（无壳）跳过——下载走浏览器下载目录, 无需配置。 */
     if (window.aulosSaveFile && !window.__musicDownloadDir) {
@@ -540,25 +532,59 @@
     }
     const base = sanitizeDlName(`${s.artist || ""} - ${s.name || ""}`);
     const isBili = (s.source || "netease") === "bili";
-    const url = isBili
+    /* 落盘走服务器直写（save=1）: 服务器就是本机进程, 比壳桥/blob 链
+     * 可靠——旧壳没有 aulosSaveFile 桥, 浏览器更是只能弹 WebView2 另存为。
+     * 配置了目录（__musicDownloadDir 非空）→ 服务器写盘, toast 报路径;
+     * 未配置/409/写失败 → 原地回退 blob→a[download] 浏览器下载。 */
+    const saveToDir = !!window.__musicDownloadDir;
+    const url = (isBili
       ? `/api/bili/download?bvid=${encodeURIComponent(s.id)}&filename=${encodeURIComponent(base)}`
-      : `/api/music/download?id=${encodeURIComponent(s.id)}&br=320000&filename=${encodeURIComponent(base)}`;
+      : `/api/music/download?id=${encodeURIComponent(s.id)}&br=320000&filename=${encodeURIComponent(base)}`)
+      + (saveToDir ? "&save=1" : "");
     dlBusy = true;
     toastFn(t("music.125", { p0: s.name }));
     try {
       const r = await fetch(url);
       if (!r.ok) {
         const data = await r.json().catch(() => ({}));
-        throw new Error(data.detail || `HTTP ${r.status}`);
+        const err = new Error(data.detail || `HTTP ${r.status}`);
+        if (r.status === 409) err.status409 = true;   // 目录未配置/失效
+        throw err;
       }
-      const blob = await r.blob();
+      if (saveToDir) {                     // 服务器直写: JSON {saved, size}
+        const data = await r.json().catch(() => ({}));
+        if (data.saved) {
+          toastFn(t("music.126", { p0: data.saved }));
+          return;
+        }
+        throw new Error(t("music.127") + "bad save response");
+      }
+      const blob = await r.blob();         // 没配置目录: 浏览器下载兜底
       const fname = pickFilename(r.headers, base, isBili ? "m4a" : "mp3");
-      if (window.aulosSaveFile) {          // 桌面壳: 已配置目录直写, 未配置弹另存为
-        const b64 = await blobToBase64(blob);
-        const savedPath = await window.aulosSaveFile(fname, b64, window.__musicDownloadDir || "");
-        if (savedPath) toastFn(t("music.126", { p0: savedPath }));
-        else toastFn(t("music.128"));
-      } else {                             // 浏览器: a[download] 兜底
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
+      toastFn(t("music.126", { p0: fname }));
+    } catch (e) {
+      /* 409 = 目录未配置/失效（服务器判定, 比前端缓存可信）: 清掉本地
+       * 缓存并按"没配置"回退浏览器下载; 其他错误照常报。 */
+      if (e && e.status409) {
+        window.__musicDownloadDir = "";
+        const inp = window.__musicDlDir;
+        if (inp) inp.value = "";
+      }
+      toastFn(t("music.127") + (e && e.message || e));
+      if (!saveToDir) return;              // 已在浏览器路径, 无需重试
+      try {                                // 服务器写盘失败 → 浏览器兜底一次
+        const r2 = await fetch(url.replace("&save=1", ""));
+        if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
+        const blob = await r2.blob();
+        const fname = pickFilename(r2.headers, base, isBili ? "m4a" : "mp3");
         const objUrl = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = objUrl;
@@ -568,9 +594,9 @@
         a.remove();
         setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
         toastFn(t("music.126", { p0: fname }));
+      } catch (e2) {
+        toastFn(t("music.127") + (e2 && e2.message || e2));
       }
-    } catch (e) {
-      toastFn(t("music.127") + (e && e.message || e));
     } finally {
       dlBusy = false;
     }

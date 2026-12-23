@@ -484,3 +484,101 @@ def test_api_music_download_upstream_stream_502(client, monkeypatch):
     r = client.get("/api/music/download", params={"id": 8, "filename": "x"})
     assert r.status_code == 502
     assert "音频拉取失败" in r.json()["detail"]
+
+
+# ------------------------------------------------------------
+# save=1: 服务器端直落下载文件夹（musicDownloadDir）, 返回 {saved, size}
+# ------------------------------------------------------------
+
+def test_api_music_download_save_writes_configured_dir(client, monkeypatch, tmp_path):
+    """配置了目录: save=1 直写盘, 返回 saved 路径; 重名自动 (2)。"""
+    _isolate_settings(tmp_path, monkeypatch)
+    d = tmp_path / "music"
+    d.mkdir()
+    (d / "晴.mp3").write_bytes(b"old")          # 制造重名
+    monkeypatch.setattr(_music_mod, "song_url", lambda sid, br=128000: {
+        "id": sid, "url": "https://cdn/x", "br": 320000, "size": 4, "type": "mp3"})
+    monkeypatch.setattr(_music_mod, "open_audio_stream",
+                        lambda url, timeout=30.0: ("audio/mpeg", 4, iter([b"abcd"])))
+    client.post("/api/settings", json={"music_download_dir": str(d)})
+    r = client.get("/api/music/download", params={"id": 1, "filename": "晴", "save": 1})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["size"] == 4
+    assert data["saved"].endswith("晴 (2).mp3")   # 不覆盖已有文件
+    assert (d / "晴 (2).mp3").read_bytes() == b"abcd"
+    assert (d / "晴.mp3").read_bytes() == b"old"  # 原文件完好
+
+
+def test_api_music_download_save_without_dir_is_409(client, monkeypatch, tmp_path):
+    """没配置目录: save=1 → 409（前端按未配置回退浏览器下载, 不算错误页）。
+    目录校验在拉流之后, 流也要 mock, 否则先 502 到不了 409。"""
+    _isolate_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(_music_mod, "song_url", lambda sid, br=128000: {
+        "id": sid, "url": "https://cdn/x", "br": 320000, "size": 0, "type": "mp3"})
+    monkeypatch.setattr(_music_mod, "open_audio_stream",
+                        lambda url, timeout=30.0: ("audio/mpeg", 0, iter([b""])))
+    r = client.get("/api/music/download", params={"id": 2, "filename": "x", "save": 1})
+    assert r.status_code == 409
+    assert "下载文件夹" in r.json()["detail"] or "folder" in r.json()["detail"].lower()
+
+
+def test_api_music_download_save_dir_missing_is_409(client, monkeypatch, tmp_path):
+    """配置的目录被删: 409（_download_dir 校验 is_dir）。流同样 mock 掉。"""
+    _isolate_settings(tmp_path, monkeypatch)
+    client.post("/api/settings", json={"music_download_dir": str(tmp_path / "gone")})
+    monkeypatch.setattr(_music_mod, "song_url", lambda sid, br=128000: {
+        "id": sid, "url": "https://cdn/x", "br": 320000, "size": 0, "type": "mp3"})
+    monkeypatch.setattr(_music_mod, "open_audio_stream",
+                        lambda url, timeout=30.0: ("audio/mpeg", 0, iter([b""])))
+    r = client.get("/api/music/download", params={"id": 3, "filename": "x", "save": 1})
+    assert r.status_code == 409
+
+
+def test_api_bili_download_save_writes_configured_dir(monkeypatch, client, tmp_path):
+    """B 站同款: save=1 直落配置目录, .m4a 后缀。"""
+    import urllib.request
+
+    import aulos.radio.bilibili as _bili
+
+    _isolate_settings(tmp_path, monkeypatch)
+    d = tmp_path / "music"
+    d.mkdir()
+    monkeypatch.setattr(_bili, "get_audio_url", lambda bvid: "https://upos/m.m4s")
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout=None: _FakeResp())
+    tok = _bili.make_stream_token("BV1X")   # stream_audio 校验内存 token 表
+    client.post("/api/settings", json={"music_download_dir": str(d)})
+    r = client.get("/api/bili/download",
+                   params={"bvid": "BV1X", "filename": "测试", "save": 1})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["saved"].endswith("测试.m4a")
+    assert b"data" in (d / "测试.m4a").read_bytes()
+
+
+class _FakeResp:
+    """bilibili.stream_audio 的最小上游响应: 100 字节分块, 可 close
+    （chunks() 的 finally 会调 close）。"""
+    status = 200
+    headers = {"Content-Type": "audio/mp4"}
+
+    def __init__(self):
+        self._left = 100
+
+    def read(self, n):
+        if self._left <= 0:
+            return b""
+        out = (b"data" * 4)[:n]
+        self._left -= len(out)
+        return out
+
+    def close(self):
+        pass
+
+
+def _isolate_settings(tmp_path, monkeypatch):
+    """save=1 用例的 settings 隔离: _download_dir 读 server.SETTINGS_FILE,
+    不隔离会读到真实用户配置（本机可能真配了下载文件夹）。"""
+    fake = tmp_path / "settings.json"
+    monkeypatch.setattr(server, "SETTINGS_FILE", fake)

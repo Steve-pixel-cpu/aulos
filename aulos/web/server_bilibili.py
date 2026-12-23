@@ -49,11 +49,13 @@ async def api_bili_stream(request: Request, token: str = ""):
 
 
 @app.get("/api/bili/download")
-async def api_bili_download(bvid: str = "", filename: str = ""):
+async def api_bili_download(bvid: str = "", filename: str = "", save: int = 0):
     """下载 B 站视频的音轨: 换 token → stream_audio(token, None) 全量
     （不传 Range 即 200 整段流）→ attachment。防盗链由 stream_audio 消化,
-    文件名/扩展名处理与 /api/music/download 共用同一套。"""
-    from aulos.web.server_music import disposition_headers, sanitize_filename
+    文件名/扩展名处理与 /api/music/download 共用同一套。
+    save=1 与网易云同款: 服务器端直落配置目录, 返回 {saved, size}。"""
+    from aulos.web.server_music import (_save_audio_file, disposition_headers,
+                                        sanitize_filename)
 
     token = _bili.make_stream_token(bvid)
     status, ctype, crange, clen, chunks = await _music_call(
@@ -62,5 +64,7 @@ async def api_bili_download(bvid: str = "", filename: str = ""):
     ext = ".flac" if "flac" in (ctype or "") else ".m4a"
     if not base.lower().endswith(ext):
         base = f"{base}{ext}"
+    if save:
+        return await _save_audio_file(chunks, base)
     return StreamingResponse(chunks, media_type=ctype,
                              headers=disposition_headers(base, clen))
