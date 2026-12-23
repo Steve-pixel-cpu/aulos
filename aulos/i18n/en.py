@@ -192,6 +192,7 @@ STRINGS = {
     # Remote instance federation (Settings -> "Remote instance" card)
     "server_settings.047": "URL and token are required",
     "server_settings.048": "Cannot connect: {p0}",
+    
     "server_settings.049": "Token mismatch (remote returned 401/403); check the remote ~/.aulos/token",
     "server_settings.050": "Remote returned HTTP {p0}",
     "server_settings.051": "Target is not an aulos instance (/api/ping check failed)",
@@ -203,6 +204,7 @@ STRINGS = {
     "server_settings.057": "Address changed; please re-enter the access token",
     "server_settings.058": "Failed to save settings: {p0}",
     "server_settings.059": "Connection timed out",
+    "server_settings.060": "Download folder must be a string, got {p0}",
     # Browser tool runtime (one-click install in Settings)
     "browser.001": "Failed to reach PyPI: {p0}",
     "browser.002": "No {p1} package is available for this platform ({p0})",

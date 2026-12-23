@@ -928,14 +928,17 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
 
 /// 摸鱼电台「下载歌曲」: 原生另存为对话框 + base64 落盘。
 /// 前端（music.js downloadSong）把音频 blob 转成 base64 经
-/// window.aulosSaveFile(file_name, data_b64) 传进来; WebView2 不处理
-/// 导航式下载, 桌面端落盘必须走壳。返回 Ok(Some(落盘路径)) /
-/// Ok(None)=用户取消; 失败 reject（zh_en 双语错误, 前端 toast 可见）。
+/// window.aulosSaveFile(file_name, data_b64, dir) 传进来; WebView2 不处理
+/// 导航式下载, 桌面端落盘必须走壳。dir = 设置里的下载文件夹
+/// (musicDownloadDir), 对话框默认打开在此; 不存在/为空时 rfd 自行回退。
+/// 返回 Ok(Some(落盘路径)) / Ok(None)=用户取消; 失败 reject（zh_en 双语
+/// 错误, 前端 toast 可见）。
 #[tauri::command]
 async fn save_music_file(
     app: AppHandle,
     file_name: String,
     data_b64: String,
+    dir: Option<String>,
 ) -> Result<Option<String>, String> {
     use base64::Engine as _;
     const SAVE_LOG: &str = "save_music_file";
@@ -947,10 +950,17 @@ async fn save_music_file(
     let picked = {
         let file_name = file_name.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            rfd::FileDialog::new()
+            let mut dlg = rfd::FileDialog::new()
                 .set_title(&zh_en("保存音频", "Save audio"))
-                .set_file_name(&file_name)
-                .set_parent(&win)
+                .set_file_name(&file_name);
+            // 配置的下载文件夹: 存在才设为默认目录（用户可能事后删了它）
+            if let Some(d) = dir.as_deref().filter(|s| !s.is_empty()) {
+                let p = std::path::Path::new(d);
+                if p.is_dir() {
+                    dlg = dlg.set_directory(p);
+                }
+            }
+            dlg.set_parent(&win)
                 .save_file()
                 .map(|p| p.to_string_lossy().to_string())
         })
@@ -1379,15 +1389,17 @@ const BRIDGE_JS: &str = r#"
     };
   }
   // 摸鱼电台「下载歌曲」桥: 原生另存为对话框落盘。前端把音频 blob 转
-  // base64 传进来; 返回落盘路径, null=用户取消。页面在浏览器里预览
-  // （无壳）时返回 null —— music.js 据此回退 a[download] 浏览器下载。
+  // base64 传进来, dir=设置的下载文件夹（对话框默认打开在此, 可省略）;
+  // 返回落盘路径, null=用户取消。页面在浏览器里预览（无壳）时返回
+  // null —— music.js 据此回退 a[download] 浏览器下载。
   if (!window.aulosSaveFile) {
-    window.aulosSaveFile = async (fileName, dataB64) => {
+    window.aulosSaveFile = async (fileName, dataB64, dir) => {
       if (!window.__TAURI_INTERNALS__) return null;
       try {
         return await window.__TAURI_INTERNALS__.invoke('save_music_file', {
           fileName: String(fileName || 'audio'),
           dataB64: String(dataB64 || ''),
+          dir: dir ? String(dir) : null,
         });
       } catch (e) {
         console.error('[aulos] save_music_file IPC 失败:', e);

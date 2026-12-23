@@ -317,6 +317,8 @@ async def api_get_settings():
         "bg_video_ver": server._bgv_ver(),
         "boot_anim_ver": server._ba_ver(),
         "bootAnim": _read_setting("bootAnim") is not False,   # 缺省开启; False=关闭
+        # 摸鱼电台下载文件夹（壳保存对话框的默认目录; 空 = 未配置）
+        "music_download_dir": _read_setting("musicDownloadDir") or "",
         # 外观偏好镜像(localStorage → settings.json): 桌面壳启动时读此键
         # 注入 loading 页——壳内资产页(tauri.localhost)与主界面(127.0.0.1)
         # 的 localStorage 互相独立, 跨源偏好必须走 settings.json 中转
@@ -480,6 +482,18 @@ async def api_post_settings(request: dict):
                 detail=t("server_settings.046", {"p0": type(raw_appearance).__name__}),
             )
         _save_setting("appearance", raw_appearance)
+
+    # 摸鱼电台下载文件夹: 壳的保存对话框默认打开在此; 空 = 未配置,
+    # 前端点下载时弹窗引导去设置。仅存字符串, 不校验路径存在性——
+    # 用户可能在选完盘符后移动/重命名目录, 对话框打不开就回退默认位置
+    raw_dl_dir = request.get("music_download_dir")
+    if raw_dl_dir is not None:
+        if not isinstance(raw_dl_dir, str):
+            raise HTTPException(
+                status_code=400,
+                detail=t("server_settings.060", {"p0": type(raw_dl_dir).__name__}),
+            )
+        _save_setting("musicDownloadDir", raw_dl_dir.strip())
 
     raw_browser_slow_mo = request.get("browser_slow_mo")
     if raw_browser_slow_mo is not None:

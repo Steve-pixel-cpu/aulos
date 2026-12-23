@@ -67,6 +67,43 @@ if (bootAnimChk) bootAnimChk.onchange = async () => {
   if (s) bootAnimChk.checked = s.bootAnim !== false;
 };
 window.__bootAnimChk = bootAnimChk;   // loadSettings 回显钩子
+
+/* 摸鱼电台下载文件夹: 持久键 musicDownloadDir（settings.json）。
+ * 桌面壳: 「选择…」走原生文件夹对话框（复用 pickNativeFolder）;
+ * 浏览器（无壳）: 没有原生气泡, 隐藏选择/清除按钮, 输入框放开手填。
+ * 选完发现 __musicDlResume 挂着待下载的歌 → 自动续传下载流程。 */
+const musicDlDirInput = $("set-music-dl-dir");
+const musicDlDirBtn = $("btn-music-dl-dir");
+const musicDlDirClear = $("btn-music-dl-dir-clear");
+async function pickMusicDlDir(dir) {
+  const s = await saveSettings({ music_download_dir: dir });
+  if (s) musicDlDirInput.value = s.music_download_dir || "";
+  window.__musicDownloadDir = (s && s.music_download_dir) || "";
+  /* 下载流程弹窗引导到这里的场景: 配置完成自动继续下载 */
+  const resume = window.__musicDlResume;
+  if (resume && window.__musicDownloadDir) {
+    window.__musicDlResume = null;
+    downloadSong(resume);
+  }
+}
+if (musicDlDirBtn) musicDlDirBtn.onclick = async () => {
+  if (!window.aulosPickFolder) return;   // 浏览器: 按钮已隐藏, 理论到不了
+  const dir = await pickNativeFolder();
+  if (dir) pickMusicDlDir(dir);
+};
+if (musicDlDirClear) musicDlDirClear.onclick = () => pickMusicDlDir("");
+if (musicDlDirInput) {
+  if (window.aulosPickFolder) {   // 壳: 只读展示, 点输入框同「选择…」
+    musicDlDirInput.onclick = () => musicDlDirBtn && musicDlDirBtn.click();
+  } else {                        // 浏览器: 手填兜底, blur 保存
+    musicDlDirInput.removeAttribute("readonly");
+    musicDlDirInput.onblur = () => {
+      const v = musicDlDirInput.value.trim();
+      if (v !== (window.__musicDownloadDir || "")) pickMusicDlDir(v);
+    };
+  }
+}
+window.__musicDlDir = musicDlDirInput;   // loadSettings 回显钩子
 /* i18n: 语言注入后所有设置下拉统一重同步 —— 构造时 label 固化了当时的
  * 语言快照; loadSettings 拿到后端语言后调用本函数现取 t() 刷新 */
 window.__resyncSettingsDropdowns = () => {

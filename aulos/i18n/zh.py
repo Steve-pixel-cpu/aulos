@@ -63,6 +63,7 @@ STRINGS = {
     "server_music.004": "需要 JSON body",
     "server_music.005": "需要 {\\\"songs\\\": [...]}",
     "server_music.006": "该歌曲无版权或需要 VIP, 无法下载",
+    "server_pets.001": "宠物不存在",
     "server_pets.002": "宠物不存在",
     "server_pets.003": "打开失败: {p0}",
     "server_pets.004": "摸鱼搭子: 住在主人屏幕上的电子小同事, 会吐槽会捧场, ",
@@ -197,6 +198,7 @@ STRINGS = {
     "server_settings.057": "地址已变更，请重新填写访问令牌",
     "server_settings.058": "保存设置失败: {p0}",
     "server_settings.059": "连接超时",
+    "server_settings.060": "下载文件夹需为字符串，收到 {p0}",
     # 浏览器工具运行时（设置页「一键安装」）
     "browser.001": "连接 PyPI 失败: {p0}",
     "browser.002": "没有适配当前平台（{p0}）的 {p1} 安装包",

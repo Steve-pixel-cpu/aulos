@@ -2323,6 +2323,8 @@ async function loadSettings() {
     if (window.__resyncSettingsDropdowns) window.__resyncSettingsDropdowns();   // 设置下拉 label 现取 t() 刷新(构造时固化了 zh 快照)
     if (window.__langDd) window.__langDd.setValue(s.language || "zh");
     if (window.__bootAnimChk) window.__bootAnimChk.checked = s.bootAnim !== false;   // 旧服务端无此字段: 缺省开
+    if (window.__musicDlDir) window.__musicDlDir.value = s.music_download_dir || "";   // 摸鱼电台下载文件夹回显
+    window.__musicDownloadDir = s.music_download_dir || "";   // music.js 下载流程读
     applyI18n();   // 二期 data-i18n 落地后开始真正改写 DOM; 现在是空扫描
     state.providerCfg = await pr.json();
     loadUtilityProvider();   // side-call 小模型设置（下拉项依赖供应商列表）

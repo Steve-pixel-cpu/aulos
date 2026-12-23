@@ -58,3 +58,35 @@ def test_post_language_resyncs_session_prompts(client, monkeypatch):
         lambda: calls.append(1))
     client.post("/api/settings", json={"language": "en"})
     assert calls, "改语言必须重挂活跃会话的系统提示词"
+
+
+# ------------------------------------------------------------
+# music_download_dir（摸鱼电台下载文件夹）: 读写、落盘 camelCase、类型校验
+# ------------------------------------------------------------
+
+def test_get_settings_returns_music_download_dir_default_empty(client):
+    r = client.get("/api/settings")
+    assert r.status_code == 200
+    assert r.json()["music_download_dir"] == ""
+
+
+def test_post_music_download_dir_persists_camel_case(client, tmp_path):
+    r = client.post("/api/settings",
+                    json={"music_download_dir": " D:\Music\摸鱼 "})
+    assert r.status_code == 200
+    assert r.json()["music_download_dir"] == "D:\Music\摸鱼"   # 回显已 strip
+    data = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert data["musicDownloadDir"] == "D:\Music\摸鱼"         # 落盘 camelCase
+
+
+def test_post_music_download_dir_empty_clears(client):
+    client.post("/api/settings", json={"music_download_dir": "D:\Music"})
+    r = client.post("/api/settings", json={"music_download_dir": ""})
+    assert r.status_code == 200
+    assert r.json()["music_download_dir"] == ""
+
+
+def test_post_music_download_dir_rejects_non_string(client):
+    resp = client.post("/api/settings", json={"music_download_dir": 123})
+    assert resp.status_code == 400
+    assert "string" in resp.json()["detail"].lower() or "字符串" in resp.json()["detail"]

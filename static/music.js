@@ -516,6 +516,27 @@
   async function downloadSong(s) {
     if (dlBusy) return;
     if (!s || !String(s.id)) return;
+    /* 下载目录守卫: 桌面壳里未配置 musicDownloadDir 时弹窗引导去设置,
+     * 挂起待下载的歌到 __musicDlResume, 设置页选完目录自动回来续传。
+     * 浏览器（无壳）跳过——下载走浏览器下载目录, 无需配置。 */
+    if (window.aulosSaveFile && !window.__musicDownloadDir) {
+      window.__musicDlResume = s;
+      const go = await confirmDialog(t("music.131", { p0: s.name }), {
+        title: t("music.129"), okText: t("music.130"),
+      });
+      if (!go) { window.__musicDlResume = null; return; }
+      if (typeof openSettings === "function") {
+        openSettings();
+        const btn = document.querySelector('#settings-modal .nav-item[data-section="behavior"]');
+        if (btn && typeof syncSettingsSection === "function") syncSettingsSection(btn);
+        const inp = $("set-music-dl-dir");
+        if (inp) inp.focus();
+      } else {
+        toastFn(t("music.127") + "no settings page");
+        window.__musicDlResume = null;
+      }
+      return;
+    }
     const base = sanitizeDlName(`${s.artist || ""} - ${s.name || ""}`);
     const isBili = (s.source || "netease") === "bili";
     const url = isBili
@@ -531,9 +552,9 @@
       }
       const blob = await r.blob();
       const fname = pickFilename(r.headers, base, isBili ? "m4a" : "mp3");
-      if (window.aulosSaveFile) {          // 桌面壳: 原生保存对话框
+      if (window.aulosSaveFile) {          // 桌面壳: 原生保存对话框（默认打开在配置的下载文件夹）
         const b64 = await blobToBase64(blob);
-        const savedPath = await window.aulosSaveFile(fname, b64);
+        const savedPath = await window.aulosSaveFile(fname, b64, window.__musicDownloadDir || "");
         if (savedPath) toastFn(t("music.126", { p0: savedPath }));
         else toastFn(t("music.128"));
       } else {                             // 浏览器: a[download] 兜底
