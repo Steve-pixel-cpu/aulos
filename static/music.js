@@ -483,8 +483,9 @@
   }
 
   /* ---- 下载: 行上 ⬇ → 后端流式代理转 attachment → 落盘 ----
-   * 桌面壳（window.aulosSaveFile）: blob 转 base64 走原生保存对话框,
-   * 返回落盘路径; 取消是 null（不算失败）。
+   * 桌面壳（window.aulosSaveFile）: blob 转 base64 走壳落盘。
+   * 已配置下载文件夹 → 直接写入, 不弹对话框; 未配置 → 先弹窗引导去
+   * 设置（选完自动回来续传）; 配置的目录被删 → 壳回退弹一次另存为。
    * 浏览器: a[download] 兜底, 文件进浏览器下载目录。
    * 直链带时效签名, 由后端 download 端点现取现用, 前端不碰 CDN。
    * dlBusy 防重复点击（同一时刻只允许一个下载在途）。 */
@@ -552,7 +553,7 @@
       }
       const blob = await r.blob();
       const fname = pickFilename(r.headers, base, isBili ? "m4a" : "mp3");
-      if (window.aulosSaveFile) {          // 桌面壳: 原生保存对话框（默认打开在配置的下载文件夹）
+      if (window.aulosSaveFile) {          // 桌面壳: 已配置目录直写, 未配置弹另存为
         const b64 = await blobToBase64(blob);
         const savedPath = await window.aulosSaveFile(fname, b64, window.__musicDownloadDir || "");
         if (savedPath) toastFn(t("music.126", { p0: savedPath }));

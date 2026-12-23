@@ -926,11 +926,13 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     }
 }
 
-/// 摸鱼电台「下载歌曲」: 原生另存为对话框 + base64 落盘。
-/// 前端（music.js downloadSong）把音频 blob 转成 base64 经
-/// window.aulosSaveFile(file_name, data_b64, dir) 传进来; WebView2 不处理
-/// 导航式下载, 桌面端落盘必须走壳。dir = 设置里的下载文件夹
-/// (musicDownloadDir), 对话框默认打开在此; 不存在/为空时 rfd 自行回退。
+/// 摸鱼电台「下载歌曲」: base64 落盘。前端（music.js downloadSong）把
+/// 音频 blob 转成 base64 经 window.aulosSaveFile(file_name, data_b64, dir)
+/// 传进来; WebView2 不处理导航式下载, 桌面端落盘必须走壳。
+/// dir = 设置里的下载文件夹 (musicDownloadDir):
+/// - 已配置且目录存在 → **直接写盘, 不弹对话框**（配置了就要言出必行）
+/// - 未配置/目录已消失 → 弹原生另存为对话框（未配置时本来就先引导去
+///   设置; 目录被删则回退问一次, 对话框默认位置 = 系统下载目录）
 /// 返回 Ok(Some(落盘路径)) / Ok(None)=用户取消; 失败 reject（zh_en 双语
 /// 错误, 前端 toast 可见）。
 #[tauri::command]
@@ -943,18 +945,50 @@ async fn save_music_file(
     use base64::Engine as _;
     const SAVE_LOG: &str = "save_music_file";
 
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64.as_bytes())
+        .map_err(|e| zh_en("音频数据解码失败: ", "Audio data decode failed: ") + &e.to_string())?;
+
+    // 快路径: 配置了有效目录 → 免对话框直写。重名不覆盖: 自动追加 (2)(3)…
+    if let Some(d) = dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let base = std::path::Path::new(d);
+        if base.is_dir() {
+            let mut target = base.join(&file_name);
+            let stem = target.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+            let ext = target.extension().and_then(|s| s.to_str()).map(str::to_owned);
+            let mut n = 2usize;
+            while target.exists() {
+                let name = match (&stem, &ext) {
+                    (Some(s), Some(e)) => format!("{s} ({n}).{e}"),
+                    (Some(s), None) => format!("{s} ({n})"),
+                    _ => format!("audio ({n})"),
+                };
+                target = base.join(name);
+                n += 1;
+            }
+            std::fs::write(&target, &bytes).map_err(|e| {
+                zh_en("写入文件失败: ", "Failed to write file: ") + &e.to_string()
+            })?;
+            let saved = target.to_string_lossy().to_string();
+            boot_log(SAVE_LOG, &format!("saved (no dialog): {saved} ({} bytes)", bytes.len()));
+            return Ok(Some(saved));
+        }
+        boot_log(SAVE_LOG, &format!("dir missing, fallback to dialog: {d}"));
+    }
+
+    // 慢路径: 未配置或目录失效 → 原生另存为对话框（默认打开在配置目录,
+    // 失效则系统默认位置）。阻塞式对话框不能跑主线程（会卡死 UI 消息泵）。
     let Some(win) = app.get_webview_window("main") else {
         return Err(zh_en("主窗口不存在，无法打开保存对话框", "Main window not found; cannot open the save dialog"));
     };
-    // 阻塞式对话框不能跑主线程（会卡死 UI 消息泵）, 同 pick_folder 的处理。
     let picked = {
         let file_name = file_name.clone();
+        let dir2 = dir.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let mut dlg = rfd::FileDialog::new()
                 .set_title(&zh_en("保存音频", "Save audio"))
                 .set_file_name(&file_name);
-            // 配置的下载文件夹: 存在才设为默认目录（用户可能事后删了它）
-            if let Some(d) = dir.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(d) = dir2.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let p = std::path::Path::new(d);
                 if p.is_dir() {
                     dlg = dlg.set_directory(p);
@@ -973,9 +1007,6 @@ async fn save_music_file(
         boot_log(SAVE_LOG, "cancelled");
         return Ok(None);   // 用户取消: 不是错误, 前端按「已取消保存」提示
     };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data_b64.as_bytes())
-        .map_err(|e| zh_en("音频数据解码失败: ", "Audio data decode failed: ") + &e.to_string())?;
     std::fs::write(&path, &bytes).map_err(|e| {
         zh_en("写入文件失败: ", "Failed to write file: ") + &e.to_string()
     })?;
