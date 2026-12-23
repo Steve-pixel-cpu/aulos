@@ -207,6 +207,7 @@ STRINGS = {
     "server_settings.058": "Failed to save settings: {p0}",
     "server_settings.059": "Connection timed out",
     "server_settings.060": "Download folder must be a string, got {p0}",
+    "server_settings.061": "Failed to open the folder: {p0}",
     # Browser tool runtime (one-click install in Settings)
     "browser.001": "Failed to reach PyPI: {p0}",
     "browser.002": "No {p1} package is available for this platform ({p0})",

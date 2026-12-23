@@ -74,7 +74,7 @@ window.__bootAnimChk = bootAnimChk;   // loadSettings 回显钩子
  * 选完发现 __musicDlResume 挂着待下载的歌 → 自动续传下载流程。 */
 const musicDlDirInput = $("set-music-dl-dir");
 const musicDlDirBtn = $("btn-music-dl-dir");
-const musicDlDirClear = $("btn-music-dl-dir-clear");
+const musicDlDirOpen = $("btn-music-dl-dir-open");
 async function pickMusicDlDir(dir) {
   const s = await saveSettings({ music_download_dir: dir });
   if (s) musicDlDirInput.value = s.music_download_dir || "";
@@ -91,8 +91,20 @@ if (musicDlDirBtn) musicDlDirBtn.onclick = async () => {
   const dir = await pickNativeFolder();
   if (dir) pickMusicDlDir(dir);
 };
-if (musicDlDirClear) musicDlDirClear.onclick = () => pickMusicDlDir("");
-if (musicDlDirInput) {
+/* 「打开」: 资源管理器/Finder 打开配置的下载文件夹。服务器在本机,
+ * POST /api/music/open-dir 直开, 壳新旧/浏览器一致; 未配置/目录失效
+ * (409) 与打开失败 (500) 都 toast 报 detail。 */
+if (musicDlDirOpen) musicDlDirOpen.onclick = async () => {
+  try {
+    const r = await fetch("/api/music/open-dir", { method: "POST" });
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      toast(t("music.127") + (data.detail || `HTTP ${r.status}`));
+    }
+  } catch (e) {
+    toast(t("music.127") + (e && e.message || e));
+  }
+};if (musicDlDirInput) {
   if (window.aulosPickFolder) {   // 壳: 只读展示, 点输入框同「选择…」
     musicDlDirInput.onclick = () => musicDlDirBtn && musicDlDirBtn.click();
   } else {                        // 浏览器: 手填兜底, blur 保存

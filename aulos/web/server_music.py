@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -226,6 +228,30 @@ async def _save_audio_file(chunks, filename: str):
             detail=t("server_music.008", {"p0": str(e)}),
         ) from e
     return JSONResponse({"saved": str(target), "size": size})
+
+
+@app.post("/api/music/open-dir")
+async def api_music_open_dir():
+    """设置页「打开下载文件夹」: 资源管理器/Finder 打开 musicDownloadDir。
+    未配置/目录不存在 → 409（按钮调用方据此 toast）; 打开失败 → 500。
+    跨平台打开与 /api/open-config 同一套打法。"""
+    directory = _download_dir()
+    if directory is None:
+        raise HTTPException(status_code=409, detail=t("server_music.007"))
+    import sys
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(directory))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(directory)])
+        else:
+            subprocess.Popen(["xdg-open", str(directory)])
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=t("server_settings.061", {"p0": e}),
+        ) from e
+    return {"ok": True}
 
 
 @app.get("/api/music/lyric")

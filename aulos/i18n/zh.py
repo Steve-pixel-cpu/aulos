@@ -201,6 +201,7 @@ STRINGS = {
     "server_settings.058": "保存设置失败: {p0}",
     "server_settings.059": "连接超时",
     "server_settings.060": "下载文件夹需为字符串，收到 {p0}",
+    "server_settings.061": "打开文件夹失败: {p0}",
     # 浏览器工具运行时（设置页「一键安装」）
     "browser.001": "连接 PyPI 失败: {p0}",
     "browser.002": "没有适配当前平台（{p0}）的 {p1} 安装包",

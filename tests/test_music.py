@@ -582,3 +582,37 @@ def _isolate_settings(tmp_path, monkeypatch):
     不隔离会读到真实用户配置（本机可能真配了下载文件夹）。"""
     fake = tmp_path / "settings.json"
     monkeypatch.setattr(server, "SETTINGS_FILE", fake)
+
+
+# ------------------------------------------------------------
+# /api/music/open-dir: 设置页「打开」按钮 → 资源管理器打开下载文件夹
+# ------------------------------------------------------------
+
+def test_api_music_open_dir_opens_configured_dir(client, monkeypatch, tmp_path):
+    """配置了目录: 200 + 用系统 opener 打开该目录。"""
+    import sys
+    d = tmp_path / "music"
+    d.mkdir()
+    fake = tmp_path / "settings.json"
+    fake.write_text(json.dumps({"musicDownloadDir": str(d)}), encoding="utf-8")
+    monkeypatch.setattr(server, "SETTINGS_FILE", fake)
+    opened = {}
+    monkeypatch.setattr(sys.platform, "sys", sys.platform) if False else None
+    import aulos.web.server_music as sm
+    if sys.platform == "win32":
+        monkeypatch.setattr(sm.os, "startfile", lambda p: opened.setdefault("path", p))
+    else:
+        monkeypatch.setattr(sm.subprocess, "Popen", lambda argv, **k: opened.setdefault("argv", argv))
+    r = client.post("/api/music/open-dir")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+    assert (opened.get("path") == str(d)) or (opened.get("argv", [""])[-1] == str(d))
+
+
+def test_api_music_open_dir_without_dir_is_409(client, monkeypatch, tmp_path):
+    """未配置: 409（与 save=1 同语义, 按钮据此 toast）。"""
+    fake = tmp_path / "settings.json"
+    fake.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(server, "SETTINGS_FILE", fake)
+    r = client.post("/api/music/open-dir")
+    assert r.status_code == 409

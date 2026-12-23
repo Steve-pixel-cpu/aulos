@@ -1124,6 +1124,7 @@ window.I18N_STRINGS_EN = {
   "index.t239": "Radio download folder",
   "index.t240": "Where downloaded songs are saved (desktop): once set, downloads go here directly without a save dialog; it only asks again if the folder was deleted. In browsers, downloads are still managed by the browser's download folder",
   "index.t241": "Choose…",
+  "index.t242": "Open",
   "app.182": "Chinese tokenizer installed",
   "app.183": "Chinese tokenizer uninstalled",
   "app.184": "Index rebuild started",
