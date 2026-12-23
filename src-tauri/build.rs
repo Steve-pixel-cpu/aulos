@@ -12,6 +12,7 @@ fn main() {
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(&[
                 "pick_folder",
+                "save_music_file",
                 "read_clipboard_text",
                 "read_clipboard_image",
                 "notify_desktop",

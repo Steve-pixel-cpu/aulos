@@ -3266,16 +3266,16 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
 .mp-queue-head > span:first-child {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* 歌曲行上的 ❤ 与 ＋（默认隐藏, 悬停显出; 已收藏常显实心） */
-.mp-s-fav, .mp-s-add {
+/* 歌曲行上的 ❤ 与 ＋ 与 ⬇（默认隐藏, 悬停显出; 已收藏常显实心） */
+.mp-s-fav, .mp-s-add, .mp-s-dl {
   flex: none; width: 22px; height: 22px; border: none; background: none;
   color: var(--text-3); cursor: pointer; border-radius: 6px;
   display: inline-flex; align-items: center; justify-content: center;
   opacity: 0; transition: opacity .12s, color .12s, background .12s, transform .12s;
 }
-.mp-song:hover .mp-s-fav, .mp-song:hover .mp-s-add { opacity: 1; }
-.mp-s-fav:hover, .mp-s-add:hover { color: var(--accent); background: var(--accent-soft); }
-.mp-s-add:active { transform: scale(.88); }
+.mp-song:hover .mp-s-fav, .mp-song:hover .mp-s-add, .mp-song:hover .mp-s-dl { opacity: 1; }
+.mp-s-fav:hover, .mp-s-add:hover, .mp-s-dl:hover { color: var(--accent); background: var(--accent-soft); }
+.mp-s-add:active, .mp-s-dl:active { transform: scale(.88); }
 .mp-s-fav.on { opacity: 1; color: var(--accent); }
 .mp-s-fav.on:hover { transform: scale(1.1); }
 /* 我的歌单: 新建行 + 歌单行 */

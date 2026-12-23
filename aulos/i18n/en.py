@@ -62,6 +62,7 @@ STRINGS = {
     "server_music.003": "Expected a JSON body",
     "server_music.004": "Expected a JSON body",
     "server_music.005": "Expected {\"songs\": [...]}",
+    "server_music.006": "This track is VIP-only or unlicensed; download unavailable",
     "server_pets.001": "Pet not found",
     "server_pets.002": "Pet not found",
     "server_pets.003": "Open failed: {p0}",

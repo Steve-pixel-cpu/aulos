@@ -431,3 +431,56 @@ def test_music_play_registered_and_read_only():
     from aulos.permissions import READ_ONLY_MODE
     assert main.TOOL_REQUIREMENTS.get("music_play") == READ_ONLY_MODE
     assert any(t["name"] == "music_play" for t in main.TOOLS)
+
+
+# ------------------------------------------------------------
+# 下载端点: /api/music/download（直链/流式全部 monkeypatch, 不出真网）
+# ------------------------------------------------------------
+
+def test_sanitize_filename_strips_and_clamps():
+    from aulos.web.server_music import sanitize_filename
+    assert sanitize_filename('张三/李四: "测试"?歌*.mp3') == "张三 李四 测试 歌 .mp3"
+    assert sanitize_filename("  a\x00b\tc  ") == "a b c"
+    assert len(sanitize_filename("长" * 200, "x")) <= 80
+    assert sanitize_filename("", "audio") == "audio"
+    assert sanitize_filename("...") == "audio"
+
+
+def test_api_music_download_streams_attachment(client, monkeypatch):
+    """免费歌: 现取直链 → 流式转发, attachment 文件名中文按 RFC 5987 编码。"""
+    monkeypatch.setattr(_music_mod, "song_url", lambda sid, br=128000: {
+        "id": sid, "url": "https://cdn/x", "br": 320000, "size": 4,
+        "type": "mp3"})
+    monkeypatch.setattr(_music_mod, "open_audio_stream",
+                        lambda url, timeout=30.0: ("audio/mpeg", 4,
+                                                   iter([b"abcd"])))
+    r = client.get("/api/music/download",
+                   params={"id": 42, "br": 320000, "filename": "晴天 周杰伦"})
+    assert r.status_code == 200
+    assert r.content == b"abcd"
+    assert r.headers["content-type"] == "audio/mpeg"
+    cd = r.headers["content-disposition"]
+    assert "attachment" in cd and "filename*=UTF-8''" in cd
+    assert "晴天" in r.headers.get("content-disposition", "") or "%E6%99%B4%E5%A4%A9" in cd
+    assert cd.endswith(".mp3")   # 服务端补扩展名
+
+
+def test_api_music_download_vip_is_404(client, monkeypatch):
+    """VIP/无版权: url=None, 与播放同一限制 → 404 + 双语 detail。"""
+    monkeypatch.setattr(_music_mod, "song_url", lambda sid, br=128000: {
+        "id": sid, "url": None, "br": 0, "size": 0, "type": "mp3"})
+    r = client.get("/api/music/download", params={"id": 7, "filename": "x"})
+    assert r.status_code == 404
+    assert "VIP" in r.json()["detail"]
+
+
+def test_api_music_download_upstream_stream_502(client, monkeypatch):
+    """直链拿到了但音频拉取失败 → 502（_music_call 统一包装）。"""
+    monkeypatch.setattr(_music_mod, "song_url", lambda sid, br=128000: {
+        "id": sid, "url": "https://cdn/x", "br": 320000, "size": 0, "type": "mp3"})
+    def boom(url, timeout=30.0):
+        raise _music_mod.MusicApiError("音频拉取失败: timeout")
+    monkeypatch.setattr(_music_mod, "open_audio_stream", boom)
+    r = client.get("/api/music/download", params={"id": 8, "filename": "x"})
+    assert r.status_code == 502
+    assert "音频拉取失败" in r.json()["detail"]

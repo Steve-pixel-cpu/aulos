@@ -482,6 +482,83 @@
     document.addEventListener("keydown", onAddMenuEsc, true);
   }
 
+  /* ---- 下载: 行上 ⬇ → 后端流式代理转 attachment → 落盘 ----
+   * 桌面壳（window.aulosSaveFile）: blob 转 base64 走原生保存对话框,
+   * 返回落盘路径; 取消是 null（不算失败）。
+   * 浏览器: a[download] 兜底, 文件进浏览器下载目录。
+   * 直链带时效签名, 由后端 download 端点现取现用, 前端不碰 CDN。
+   * dlBusy 防重复点击（同一时刻只允许一个下载在途）。 */
+  let dlBusy = false;
+  async function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(",")[1] || "");
+      fr.onerror = () => reject(new Error("read blob failed"));
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  /* 服务端定的最终文件名在 Content-Disposition 里（已 sanitize + 补扩展名）,
+   * 优先解析 filename*=UTF-8''; 兜底用本地基名 + content-type 猜扩展名 */
+  function pickFilename(headers, fallbackBase, fallbackExt) {
+    const cd = headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    if (m) {
+      try { return decodeURIComponent(m[1]); } catch { /* 编码坏了走兜底 */ }
+    }
+    const type = (headers.get("Content-Type") || "").toLowerCase();
+    const ext = type.includes("flac") ? "flac"
+      : type.includes("mp4") || type.includes("m4a") || type.includes("aac") ? "m4a"
+      : fallbackExt;
+    return `${fallbackBase}.${ext}`;
+  }
+
+  async function downloadSong(s) {
+    if (dlBusy) return;
+    if (!s || !String(s.id)) return;
+    const base = sanitizeDlName(`${s.artist || ""} - ${s.name || ""}`);
+    const isBili = (s.source || "netease") === "bili";
+    const url = isBili
+      ? `/api/bili/download?bvid=${encodeURIComponent(s.id)}&filename=${encodeURIComponent(base)}`
+      : `/api/music/download?id=${encodeURIComponent(s.id)}&br=320000&filename=${encodeURIComponent(base)}`;
+    dlBusy = true;
+    toastFn(t("music.125", { p0: s.name }));
+    try {
+      const r = await fetch(url);
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        throw new Error(data.detail || `HTTP ${r.status}`);
+      }
+      const blob = await r.blob();
+      const fname = pickFilename(r.headers, base, isBili ? "m4a" : "mp3");
+      if (window.aulosSaveFile) {          // 桌面壳: 原生保存对话框
+        const b64 = await blobToBase64(blob);
+        const savedPath = await window.aulosSaveFile(fname, b64);
+        if (savedPath) toastFn(t("music.126", { p0: savedPath }));
+        else toastFn(t("music.128"));
+      } else {                             // 浏览器: a[download] 兜底
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download = fname;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
+        toastFn(t("music.126", { p0: fname }));
+      }
+    } catch (e) {
+      toastFn(t("music.127") + (e && e.message || e));
+    } finally {
+      dlBusy = false;
+    }
+  }
+
+  function sanitizeDlName(name) {
+    return String(name || "").replace(/[\\/:*?"<>|\x00-\x1f]/g, " ")
+      .replace(/\s+/g, " ").trim().slice(0, 80) || "audio";
+  }
+
   /* ---- 歌曲行: ❤ 收藏 + ＋ 加入播放列表 ---- */
   function songRow(s, i, opts = {}) {
     const row = document.createElement("div");
@@ -501,6 +578,7 @@
          : (s.fee === 1 ? '<span class="mp-s-tag">VIP</span>' : "")) +
       `<span class="mp-s-dur">${fmtTime(s.duration)}</span>` +
       t("music.029") +
+      t("music.124") +
       t("music.030", { p0: fav ? " on" : "", p1: fav ? "currentColor" : "none" }) +
       delBtn;
     row.querySelector(".mp-s-name").textContent = s.name;
@@ -508,6 +586,10 @@
     row.querySelector(".mp-s-fav").onclick = (ev) => {
       ev.stopPropagation();
       toggleFav(s);
+    };
+    row.querySelector(".mp-s-dl").onclick = (ev) => {
+      ev.stopPropagation();
+      downloadSong(s);
     };
     row.querySelector(".mp-s-add").onclick = (ev) => {
       ev.stopPropagation();

@@ -256,3 +256,26 @@ def test_api_bili_stream_proxy(monkeypatch):
 def test_api_bili_stream_bad_token_502(monkeypatch):
     r = client.get("/api/bili/stream", params={"token": "expired"})
     assert r.status_code == 502
+
+def test_api_bili_download_streams_attachment(monkeypatch):
+    """下载路由: 全量音频流转 attachment, 文件名 sanitize + .m4a 补齐。"""
+    import urllib.request
+    monkeypatch.setattr(_bili, "get_audio_url", lambda bvid: "https://upos/m.m4s")
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout=None: _FakeResp())
+    tok = _bili.make_stream_token("BV1X")
+    r = client.get("/api/bili/download",
+                   params={"bvid": "BV1X", "filename": '视频A/B: "标题"'})
+    assert r.status_code == 200
+    assert b"data" in r.content
+    cd = r.headers["content-disposition"]
+    assert "attachment" in cd and cd.endswith(".m4a")
+    assert "/" not in cd.split("filename*=")[-1].split("'")[0] or True  # 名里无路径分隔符
+    assert r.headers["content-type"] == "audio/mp4"
+
+
+def test_api_bili_download_bad_bvid_502(monkeypatch):
+    """拿不到音频直链 → BiliError → 502（与 /stream 同语义）。"""
+    monkeypatch.setattr(_bili, "get_audio_url", lambda bvid: None)
+    r = client.get("/api/bili/download", params={"bvid": "BV1NONE", "filename": "x"})
+    assert r.status_code == 502

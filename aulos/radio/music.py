@@ -347,6 +347,40 @@ def song_lyric(song_id: int) -> dict:
     return {"id": song_id, "lrc": (data.get("lrc") or {}).get("lyric") or ""}
 
 
+def open_audio_stream(url: str, timeout: float = 30.0) -> tuple:
+    """带上电台同款请求头打开音频直链, 供下载端点流式转发。
+    直链必须现取现用（song_url 拿到后立刻传进来, 时效签名很快过期）。
+    返回 (content_type, content_length, chunks生成器); 上游失败抛
+    MusicApiError, server 层转 502。下载是有限流, 不做 Range。"""
+    req = urllib.request.Request(url, headers=_HEADERS, method="GET")
+    try:
+        resp = urllib.request.urlopen(req, timeout=timeout)
+    except Exception as e:
+        raise MusicApiError(f"音频拉取失败: {e}") from e
+    status = resp.status if hasattr(resp, "status") else 200
+    if status != 200:
+        resp.close()
+        raise MusicApiError(f"音频拉取 HTTP {status}")
+    ctype = (resp.headers.get("Content-Type") or "application/octet-stream")
+    ctype = ctype.split(";")[0].strip() or "application/octet-stream"
+    try:
+        clen = int(resp.headers.get("Content-Length") or 0) or None
+    except ValueError:
+        clen = None
+
+    def chunks():
+        try:
+            while True:
+                block = resp.read(64 * 1024)
+                if not block:
+                    break
+                yield block
+        finally:
+            resp.close()
+
+    return ctype, clen, chunks()
+
+
 # ============================================================
 # 聊天点播工具: music_play（spec + handler, main.build_registry 注册）
 # ============================================================

@@ -926,6 +926,53 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     }
 }
 
+/// 摸鱼电台「下载歌曲」: 原生另存为对话框 + base64 落盘。
+/// 前端（music.js downloadSong）把音频 blob 转成 base64 经
+/// window.aulosSaveFile(file_name, data_b64) 传进来; WebView2 不处理
+/// 导航式下载, 桌面端落盘必须走壳。返回 Ok(Some(落盘路径)) /
+/// Ok(None)=用户取消; 失败 reject（zh_en 双语错误, 前端 toast 可见）。
+#[tauri::command]
+async fn save_music_file(
+    app: AppHandle,
+    file_name: String,
+    data_b64: String,
+) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    const SAVE_LOG: &str = "save_music_file";
+
+    let Some(win) = app.get_webview_window("main") else {
+        return Err(zh_en("主窗口不存在，无法打开保存对话框", "Main window not found; cannot open the save dialog"));
+    };
+    // 阻塞式对话框不能跑主线程（会卡死 UI 消息泵）, 同 pick_folder 的处理。
+    let picked = {
+        let file_name = file_name.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .set_title(&zh_en("保存音频", "Save audio"))
+                .set_file_name(&file_name)
+                .set_parent(&win)
+                .save_file()
+                .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .map_err(|e| {
+            zh_en("对话框线程失败: ", "Dialog thread failed: ") + &e.to_string()
+        })?
+    };
+    let Some(path) = picked else {
+        boot_log(SAVE_LOG, "cancelled");
+        return Ok(None);   // 用户取消: 不是错误, 前端按「已取消保存」提示
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64.as_bytes())
+        .map_err(|e| zh_en("音频数据解码失败: ", "Audio data decode failed: ") + &e.to_string())?;
+    std::fs::write(&path, &bytes).map_err(|e| {
+        zh_en("写入文件失败: ", "Failed to write file: ") + &e.to_string()
+    })?;
+    boot_log(SAVE_LOG, &format!("saved: {path} ({} bytes)", bytes.len()));
+    Ok(Some(path))
+}
+
 // ---------- 自绘标题栏的窗口控制（decorations: false 后自己实现） ----------
 
 /// Win11 系统级云母 (Mica) 材质: DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW。
@@ -1331,6 +1378,23 @@ const BRIDGE_JS: &str = r#"
       }
     };
   }
+  // 摸鱼电台「下载歌曲」桥: 原生另存为对话框落盘。前端把音频 blob 转
+  // base64 传进来; 返回落盘路径, null=用户取消。页面在浏览器里预览
+  // （无壳）时返回 null —— music.js 据此回退 a[download] 浏览器下载。
+  if (!window.aulosSaveFile) {
+    window.aulosSaveFile = async (fileName, dataB64) => {
+      if (!window.__TAURI_INTERNALS__) return null;
+      try {
+        return await window.__TAURI_INTERNALS__.invoke('save_music_file', {
+          fileName: String(fileName || 'audio'),
+          dataB64: String(dataB64 || ''),
+        });
+      } catch (e) {
+        console.error('[aulos] save_music_file IPC 失败:', e);
+        throw e;   // 失败必须可见: 前端 catch 后 toast「下载失败」
+      }
+    };
+  }
   if (!window.aulosDesktop) {
     Object.defineProperty(window, 'aulosDesktop', { value: true });
   }
@@ -1528,6 +1592,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             pick_folder,
+            save_music_file,
             read_clipboard_text,
             read_clipboard_image,
             notify_desktop,

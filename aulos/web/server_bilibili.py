@@ -46,3 +46,21 @@ async def api_bili_stream(request: Request, token: str = ""):
         # duration=Infinity, 播放条既画不了进度也 seek 不了。
         headers["Content-Length"] = clen
     return StreamingResponse(chunks, status_code=status, headers=headers)
+
+
+@app.get("/api/bili/download")
+async def api_bili_download(bvid: str = "", filename: str = ""):
+    """下载 B 站视频的音轨: 换 token → stream_audio(token, None) 全量
+    （不传 Range 即 200 整段流）→ attachment。防盗链由 stream_audio 消化,
+    文件名/扩展名处理与 /api/music/download 共用同一套。"""
+    from aulos.web.server_music import disposition_headers, sanitize_filename
+
+    token = _bili.make_stream_token(bvid)
+    status, ctype, crange, clen, chunks = await _music_call(
+        _bili.stream_audio, token, None)
+    base = sanitize_filename(filename, fallback="bili-audio")
+    ext = ".flac" if "flac" in (ctype or "") else ".m4a"
+    if not base.lower().endswith(ext):
+        base = f"{base}{ext}"
+    return StreamingResponse(chunks, media_type=ctype,
+                             headers=disposition_headers(base, clen))

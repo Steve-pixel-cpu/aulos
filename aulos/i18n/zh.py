@@ -62,7 +62,7 @@ STRINGS = {
     "server_music.003": "需要 JSON body",
     "server_music.004": "需要 JSON body",
     "server_music.005": "需要 {\\\"songs\\\": [...]}",
-    "server_pets.001": "宠物不存在",
+    "server_music.006": "该歌曲无版权或需要 VIP, 无法下载",
     "server_pets.002": "宠物不存在",
     "server_pets.003": "打开失败: {p0}",
     "server_pets.004": "摸鱼搭子: 住在主人屏幕上的电子小同事, 会吐槽会捧场, ",
